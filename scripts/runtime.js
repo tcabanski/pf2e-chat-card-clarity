@@ -1,7 +1,7 @@
 import { clearSummary, clearSummaries, showSummary, DEFAULT_SUMMARY_PROMPT } from './summary.js';
 import { spellContent, highlightClauses, clearHighlights } from './content.js';
 import { SpellCache } from './storage.js';
-import { requestClauses, validateProviderConfig, validateProviderUrl, validateProviderKey, ProviderAuthError } from './provider.js';
+import { requestClauses, validateProviderConfig, validateProviderUrl, validateProviderKey, ProviderAuthError, ProviderError, safeReason, timeoutSeconds } from './provider.js';
 
 export const ID = 'pf2e-spell-highlighter';
 export const DEFAULT_PROMPT = 'Return a JSON array of sparse, exact verbatim clauses from the spell description containing easily overlooked adjudication rules, limits, exceptions, targets, timing, or interactions. Exclude flavor and routine damage, saves, and conditions. Return [] if none. No explanations, paraphrases, or Markdown.';
@@ -43,16 +43,18 @@ export function saveProviderKey(url, value, clear = false) {
     else if (clear || (record && record.url !== url)) localStorage.removeItem(slot);
   } catch { throw new Error('Could not save or clear the browser API key. Check browser storage permissions.'); }
 }
-export async function testProviderConnection(url, model, value, clear = false) {
+export async function testProviderConnection(url, model, value, clear = false, requestTimeout = setting('requestTimeout')) {
   requireProviderGM();
-  const key = clear ? '' : validateProviderKey(value) || savedKey(url);
-  await requestClauses('The target can move only once per turn.', { url, model, key, prompt: DEFAULT_PROMPT });
+  let key;
+  try { key = clear ? '' : validateProviderKey(value) || savedKey(url); } catch { throw new ProviderError('config'); }
+  await requestClauses('The target can move only once per turn.', { url, model, key, prompt: DEFAULT_PROMPT, requestTimeout, debugLogging: setting('debugLogging') === true });
   requireProviderGM();
 }
 export function onDesignationChange() {
   session.abort();
   session = new AbortController();
   recent.clear();
+  liveNotices.clear();
   clearSummaries();
   for (const { root } of rendered.values()) {
     const section = root.deref()?.querySelector(CARD);
@@ -66,7 +68,8 @@ export function refreshMarkerStyles() {
 }
 function providerConfig() {
   const url = setting('providerUrl');
-  return { url, model: setting('model'), prompt: summaryMode() ? summaryStyle() : setting('prompt'), key: savedKey(url) };
+  return { url, model: setting('model'), prompt: summaryMode() ? summaryStyle() : setting('prompt'), key: savedKey(url),
+    requestTimeout: setting('requestTimeout'), debugLogging: setting('debugLogging') === true };
 }
 function concurrency() { return Math.min(4, Math.max(1, Math.trunc(Number(setting('concurrency'))) || 1)); }
 
@@ -111,25 +114,48 @@ async function maintain(task) {
 export const clearCache = () => maintain(async () => { const mode = summaryMode(); await cache.clear(mode); forceRuns.delete(mode); });
 export const saveImport = data => maintain(() => cache.importData(data));
 
+// A short, cancellable wait occupies the same queue slot; never schedule a later retry.
+function backoff(ms, signal) {
+  return new Promise(resolve => {
+    const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener('abort', done, { once: true });
+    if (signal.aborted) done();
+  });
+}
+
 function obtain(content, config, { force = false, signal, liveCheck } = {}) {
   const modeSignal = session.signal;
   signal = signal ? AbortSignal.any([signal, modeSignal]) : modeSignal;
+  const active = () => { if (signal.aborted) throw new ProviderError('cancelled'); };
   return queue.run(content.hash, async () => {
-    signal?.throwIfAborted();
+    active();
     requireGM();
     if (maintenance) throw new Error('Cache maintenance in progress.');
     if (!force) {
       const hit = await cache.get(content.hash, content.text);
       if (hit !== null) return hit;
     }
-    signal?.throwIfAborted();
-    requireGM();
-    if (liveCheck && !await liveCheck()) throw new Error('Automatic request no longer eligible.');
-    signal.throwIfAborted();
-    requireGM();
-    if (config.url !== setting('providerUrl') || config.key !== savedKey(config.url)) throw new Error('Provider URL or API key changed. Retry with current settings.');
-    const clauses = await requestClauses(content.text, config, signal, content.context ? content : undefined);
-    signal?.throwIfAborted();
+    const check = async () => {
+      if (liveCheck && !await liveCheck()) throw new ProviderError('cancelled');
+      active();
+      requireGM();
+      const current = providerConfig();
+      if (['url', 'key', 'model', 'prompt'].some(key => current[key] !== config[key])) throw new ProviderError(liveCheck ? 'cancelled' : 'changed');
+      return { ...current, requestTimeout: config.requestTimeout };
+    };
+    let clauses;
+    try {
+      clauses = await requestClauses(content.text, await check(), signal, content.context ? content : undefined);
+    } catch (error) {
+      if (!liveCheck || setting('retryOnce') === false || signal.aborted || !(error instanceof ProviderError) || !error.retryable || error.retryAfter > 2000) throw error;
+      await backoff(Math.max(250, error.retryAfter), signal);
+      const current = await check();
+      if (setting('retryOnce') === false) throw error;
+      clauses = await requestClauses(content.text, current, signal, content.context ? content : undefined, 2);
+    }
+    await check();
+    active();
     requireGM();
     await cache.put(content.hash, content.text, clauses);
     return clauses;
@@ -140,8 +166,8 @@ export async function processCompendium({ force = false, signal, onProgress = ()
   requireGM();
   if (bulk || maintenance || (force && queue.busy)) throw new Error('Another cache operation is in progress.');
   const mode = summaryMode();
-  const config = providerConfig();
-  validateProviderConfig(config);
+  let config;
+  try { config = providerConfig(); validateProviderConfig(config); } catch { throw new ProviderError('config'); }
   const stop = new AbortController();
   signal = AbortSignal.any([session.signal, stop.signal, ...(signal ? [signal] : [])]);
   bulk = true;
@@ -185,6 +211,7 @@ export async function processCompendium({ force = false, signal, onProgress = ()
           }
         } catch (error) {
           if (signal.aborted || !isDesignatedGM()) return; // Keep unfinished entries pending for rerun.
+          progress.lastFailure = safeReason(error);
           if (error instanceof ProviderAuthError) {
             progress.authFailed = true;
             stop.abort();
@@ -208,7 +235,19 @@ const rendered = new Map();
 const generation = new WeakMap();
 const LIVE_MS = 120_000;
 let started = Infinity;
-let lastLiveNotice = 0;
+const liveNotices = new Map();
+function warnLive(live, message, error) {
+  if (live.warned || error?.category === 'cancelled') return;
+  live.warned = true;
+  const reason = safeReason(error);
+  const category = error instanceof ProviderError ? error.category : 'cache';
+  const now = Date.now();
+  if (now - (liveNotices.get(category) ?? -Infinity) < 30_000) return;
+  liveNotices.set(category, now);
+  const name = String(message.item.name ?? '').slice(0, 256).replace(/<[^>]*>/g, '')
+    .replace(/[^\p{L}\p{N}\p{M} '\-–]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Spell';
+  globalThis.ui?.notifications?.warn(`Spell Highlighter — ${name}: ${reason} Original spell text shown.`);
+}
 export function startLiveClock() { started = Date.now(); }
 function prune(now) {
   for (const [id, record] of recent) if (record.expires < now) recent.delete(id);
@@ -236,9 +275,10 @@ async function waitForConnection(card) {
 export function onCreateMessage(message) {
   const now = Date.now();
   prune(now);
-  if (!visibleSpell(message) || !setting('autoRequest') || !isNewMessage(message, now, started)) return;
+  if (!visibleSpell(message) || (!setting('autoRequest') && !summaryMode()) || !isNewMessage(message, now, started)) return;
   if (recent.has(message.id)) return;
-  recent.set(message.id, { expires: now + LIVE_MS, attempted: false, content: spellContent(message.item, summaryMode(), summaryMode() ? summaryStyle() : undefined).catch(() => null) });
+  recent.set(message.id, { expires: now + LIVE_MS, attempted: false, autoRequest: setting('autoRequest'),
+    content: spellContent(message.item, summaryMode(), summaryMode() ? summaryStyle() : undefined).catch(() => null) });
   // Creation and chat rendering may arrive in either order.
   const root = rendered.get(message.id)?.root.deref();
   if (root) onRenderMessage(message, root);
@@ -258,7 +298,7 @@ export function onRenderMessage(message, root) {
   const now = Date.now();
   prune(now);
   // Weak references cover render-before-create without retaining old chat HTML.
-  rendered.set(message.id, { root: new WeakRef(root), expires: now + LIVE_MS });
+  rendered.set(message.id, { root: new WeakRef(root), expires: Math.max(now + LIVE_MS, recent.get(message.id)?.expires ?? 0) });
   const token = {};
   generation.set(section, token);
   clearCard(section);
@@ -267,42 +307,68 @@ export function onRenderMessage(message, root) {
   const valid = () => !signal.aborted && summaryMode() === mode && generation.get(section) === token
     && root.querySelector(CARD) === section && visibleSpell(currentMessage());
   void (async () => {
-    const content = await spellContent(message.item, mode, mode ? summaryStyle() : undefined);
-    if (!content || !valid()) return;
-    let clauses = await cache.get(content.hash, content.text);
-    if (!valid()) return;
     const live = recent.get(message.id);
-    if (live && live.expires >= Date.now() && paintable(section) && (await live.content)?.hash === content.hash) {
+    let content;
+    const source = message.item.system?.description?.value;
+    try { content = await spellContent(message.item, mode, mode ? summaryStyle() : undefined); } catch {
+      if (mode && live && live.expires >= Date.now() && valid() && paintable(section) && section.isConnected
+        && currentMessage()?.item.system?.description?.value === source) warnLive(live, currentMessage(), new ProviderError('render'));
+      return;
+    }
+    if (!content || !valid()) return;
+    const eligibleLive = async () => live && recent.get(message.id) === live && live.expires >= Date.now()
+      && (await live.content)?.hash === content.hash && valid() && paintable(section)
+      && (await spellContent(currentMessage()?.item, mode, mode ? summaryStyle() : undefined))?.hash === content.hash && valid();
+    const notice = async error => {
+      if (await eligibleLive() && section.isConnected) warnLive(live, currentMessage(), error);
+    };
+    let clauses;
+    try { clauses = await cache.get(content.hash, content.text); } catch {
+      await notice(new ProviderError('cache'));
+      return;
+    }
+    if (!valid()) return;
+    if (await eligibleLive()) {
       if (!valid() || !paintable(section)) return;
       if (!live.attempted) {
         live.attempted = true;
-        if (clauses === null && !maintenance && !forceBulk && setting('autoRequest')) {
-          live.request = obtain(content, providerConfig(), { liveCheck: async () => {
-            const eligibleCard = () => {
+        if (clauses === null && !maintenance && !forceBulk && live.autoRequest && setting('autoRequest')) {
+          live.request = Promise.resolve().then(() => {
+            let config;
+            try { config = providerConfig(); } catch { throw new ProviderError('config'); }
+            let admitted = false;
+            return obtain(content, config, { liveCheck: async () => {
+              const eligibleCard = () => {
+                const current = currentMessage();
+                const card = rendered.get(message.id)?.root.deref()?.querySelector(CARD);
+                return !signal.aborted && summaryMode() === mode && setting('autoRequest') && live.expires >= Date.now() && current && visibleSpell(current)
+                  && paintable(card) ? card : null;
+              };
+              if (!await waitForConnection(eligibleCard)) return false;
               const current = currentMessage();
-              const card = rendered.get(message.id)?.root.deref()?.querySelector(CARD);
-              return !signal.aborted && summaryMode() === mode && setting('autoRequest') && live.expires >= Date.now() && current && visibleSpell(current)
-                && paintable(card) ? card : null;
-            };
-            if (!await waitForConnection(eligibleCard)) return false;
-            const current = currentMessage();
-            return current && (await spellContent(current.item, mode, mode ? summaryStyle() : undefined))?.hash === content.hash && eligibleCard()?.isConnected;
-          } }).catch(error => {
-            if (!signal.aborted && isDesignatedGM() && setting('autoRequest') && Date.now() - lastLiveNotice > 30_000) {
-              lastLiveNotice = Date.now();
-              globalThis.ui?.notifications?.warn(error instanceof ProviderAuthError
-                ? 'Spell Highlighter: provider denied access. Check the API key in module settings and provider model permissions.'
-                : 'Spell Highlighter: request unavailable. Check provider settings and Spell Cache. Chat is unchanged.');
-            }
-            return null;
+              if (!current || (await spellContent(current.item, mode, mode ? summaryStyle() : undefined))?.hash !== content.hash || !eligibleCard()?.isConnected) return false;
+              if (!admitted) {
+                // Long attempts must not expire merely because the initial new-cast window elapsed.
+                admitted = true;
+                live.expires = Math.max(live.expires, Date.now() + 2 * timeoutSeconds(config.requestTimeout) * 1000 + 3000);
+                rendered.get(message.id).expires = live.expires;
+              }
+              return true;
+            } });
           });
         }
       }
-      if (clauses === null && live.request) clauses = await live.request;
+      if (clauses === null && live.request) {
+        try { clauses = await live.request; } catch (error) {
+          if (setting('autoRequest')) await notice(error);
+          return;
+        }
+      }
     }
     if (clauses && valid() && paintable(section) && (await spellContent(currentMessage()?.item, mode, mode ? summaryStyle() : undefined))?.hash === content.hash && valid() && paintable(section)) {
-      if (mode) showSummary(section, content, clauses);
-      else { markerStyle(section); highlightClauses(section, clauses); }
+      if (mode) {
+        try { showSummary(section, content, clauses); } catch { await notice(new ProviderError('render')); }
+      } else { markerStyle(section); highlightClauses(section, clauses); }
     }
   })().catch(() => {
     // Chat must always remain usable; details from a provider are never logged.

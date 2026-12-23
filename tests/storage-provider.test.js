@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { SpellCache } from '../scripts/storage.js';
-import { requestClauses, validateProviderConfig, ProviderAuthError } from '../scripts/provider.js';
+import { requestClauses, validateProviderConfig, ProviderAuthError, ProviderError, safeReason, timeoutSeconds } from '../scripts/provider.js';
 
 const text = 'The target can move only once per turn. This effect ends at dawn.';
 const clause = 'The target can move only once per turn.';
@@ -175,6 +175,43 @@ test('provider key is optional and authentication failures are safe and distingu
   for (status of [401, 403]) {
     await assert.rejects(requestClauses(text, noKey), error => error instanceof ProviderAuthError && !error.message.includes('hidden-server-detail'));
   }
+});
+
+test('typed provider reasons, timeout bounds and metadata-only diagnostics', async t => {
+  assert.deepEqual([undefined, 1, 60, 999, NaN].map(timeoutSeconds), [60, 5, 60, 180, 60]);
+  let send;
+  t.mock.method(globalThis, 'fetch', () => send());
+  const debug = t.mock.method(console, 'debug', () => {});
+  const detail = '<img src=x> hidden-server-detail synthetic-secret https://example.invalid';
+  const cases = [
+    ...[401, 403, 400, 408, 429, 502].map((status, i) => [() => new Response(detail, { status, headers: { 'Retry-After': '3' } }), ['auth', 'auth', 'http', 'timeout', 'rate', 'server'][i], i >= 3, status]),
+    [() => { throw new Error(detail); }, 'network', true],
+    [() => new Response(detail), 'json', true],
+    [() => response('['), 'json', true],
+    [() => response('[]', 'length'), 'incomplete', true],
+    [() => new Response('x'.repeat(128 * 1024 + 1)), 'oversized', true],
+    [() => response(JSON.stringify([detail])), 'structure', true],
+  ];
+  for (const [handler, category, retryable, status] of cases) {
+    send = handler;
+    await assert.rejects(requestClauses(text, { ...config, debugLogging: true }), error => {
+      assert.ok(error instanceof ProviderError);
+      assert.equal(error.category, category);
+      assert.equal(error.status, status);
+      assert.equal(error.retryable, retryable);
+      if (status === 429) assert.equal(error.retryAfter, 3000);
+      assert.doesNotMatch(safeReason(error), /<|hidden-server-detail|synthetic-secret|https:\/\//);
+      return true;
+    });
+  }
+  assert.equal(debug.mock.callCount(), cases.length);
+  for (const { arguments: args } of debug.mock.calls) {
+    assert.deepEqual(Object.keys(args[1]), ['category', 'status', 'attempt', 'elapsedMs']);
+    assert.doesNotMatch(JSON.stringify(args), /hidden-server-detail|synthetic-secret|https:\/\//);
+  }
+  send = () => response('[]');
+  await requestClauses(text, config);
+  assert.equal(debug.mock.callCount(), cases.length);
 });
 
 test('provider cancels and times out without exposing abort reasons', async t => {

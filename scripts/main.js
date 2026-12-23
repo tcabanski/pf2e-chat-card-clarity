@@ -2,6 +2,7 @@ import { ID, DEFAULT_PROMPT, onCreateMessage, onRenderMessage, startLiveClock, o
 import { CacheMenu } from './menu.js';
 import { DEFAULT_SUMMARY_PROMPT } from './summary.js';
 import { onSummaryPromptChange } from './runtime.js';
+import { safeReason } from './provider.js';
 
 function supported() {
   return game.release.generation === 14 && game.system.id === 'pf2e' && /^8\./.test(game.system.version);
@@ -19,8 +20,7 @@ function renderProviderSettings(app, html) {
   const field = name => html.querySelector(`[name="${ID}.${name}"]`);
   const url = field('providerUrl'), model = field('model');
   if (!game.user?.isGM) {
-    field('summaryMode')?.closest('.form-group')?.remove();
-    field('summaryPrompt')?.closest('.form-group')?.remove();
+    for (const name of ['summaryMode', 'summaryPrompt', 'requestTimeout', 'debugLogging', 'retryOnce']) field(name)?.closest('.form-group')?.remove();
     // Keep client settings registered, but omit these fields from player forms.
     url?.closest('.form-group')?.remove();
     model?.closest('.form-group')?.remove();
@@ -109,7 +109,8 @@ function renderProviderSettings(app, html) {
     changed();
     queueMicrotask(() => { urlChanged(); refresh(); });
   });
-  for (const control of [model, input]) control?.addEventListener('input', changed);
+  const timeout = field('requestTimeout');
+  for (const control of [model, input, timeout]) control?.addEventListener('input', changed);
   refresh();
   button.addEventListener('click', async () => {
     if (testing || !allowed()) return;
@@ -120,10 +121,10 @@ function renderProviderSettings(app, html) {
     status.textContent = 'Testing connection…';
     let result;
     try {
-      await testProviderConnection(url.value, model.value, input.value, clear.checked);
+      await testProviderConnection(url.value, model.value, input.value, clear.checked, timeout?.value);
       result = 'Connection successful. Provider returned a valid response.';
     } catch (error) {
-      result = error.message;
+      result = safeReason(error, 'config');
     } finally {
       testing = false;
       status.textContent = !allowed() ? 'Only GMs can test the connection.'
@@ -177,6 +178,9 @@ Hooks.once('init', () => {
     type: String, default: ''
   });
   register('model', { name: 'Provider model', hint: 'Browser-local model identifier accepted by your endpoint.', type: String, default: '' });
+  register('requestTimeout', { name: 'Request timeout (seconds)', hint: 'Time limit per provider attempt (5–180 seconds).', type: Number, default: 60, range: { min: 5, max: 180, step: 1 } });
+  register('retryOnce', { name: 'Retry new spell requests once', hint: 'Retry transient failures or invalid output on live spells only. May incur extra AI charges.', type: Boolean, default: true });
+  register('debugLogging', { name: 'Debug logging', hint: 'Log safe request category, status, attempt and elapsed time to the browser console. No spell text or credentials.', type: Boolean, default: false });
   register('prompt', {
     name: 'Clause selection prompt', hint: 'Highlights only. Require a JSON array of exact clauses or []. After prompt or model changes, Force reprocess to replace cache.',
     type: String, default: DEFAULT_PROMPT

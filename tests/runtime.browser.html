@@ -8,7 +8,7 @@ import { cache, startLiveClock, onCreateMessage, onRenderMessage, processCompend
 import { spellContent } from '../scripts/content.js';
 import { showSummary, clearSummary, DEFAULT_SUMMARY_PROMPT, effectiveSummaryPrompt } from '../scripts/summary.js';
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
-const settings = { gmId: 'test-gm', autoRequest: true, providerUrl: 'https://example.invalid/v1/chat/completions', model: 'synthetic', prompt: 'Exact clauses only.', concurrency: 2 };
+const settings = { gmId: 'test-gm', autoRequest: true, providerUrl: 'https://example.invalid/v1/chat/completions', model: 'synthetic', prompt: 'Exact clauses only.', concurrency: 2, retryOnce: false, requestTimeout: 60, debugLogging: false };
 globalThis.game = { world: { id: 'test-world' }, user: { isGM: true, id: 'test-gm' }, settings: { get: (_, key) => settings[key] }, packs: new Map() };
 let calls = 0;
 let fail = false;
@@ -66,6 +66,9 @@ try {
       <div class="form-group"><input name="pf2e-spell-highlighter.providerUrl" value="${settings.providerUrl}"></div>
       <div class="form-group"><input name="pf2e-spell-highlighter.model" value="${settings.model}"></div>`;
     form.insertAdjacentHTML('beforeend', '<div class="form-group"><input type="checkbox" name="pf2e-spell-highlighter.summaryMode"></div><div class="form-group"><label for="summary-prompt">Summary prompt</label><div class="form-fields"><input id="summary-prompt" name="pf2e-spell-highlighter.summaryPrompt"></div></div>');
+    for (const [name, type] of [['requestTimeout', 'range'], ['retryOnce', 'checkbox'], ['debugLogging', 'checkbox']]) {
+      form.insertAdjacentHTML('beforeend', `<div class="form-group"><label for="${name}">${name}</label><div class="form-fields"><input id="${name}" name="pf2e-spell-highlighter.${name}" type="${type}" min="5" max="180" value="60"></div></div>`);
+    }
     form.querySelector('#summary-prompt').defaultValue = settings.summaryPrompt ?? DEFAULT_SUMMARY_PROMPT;
     form.elements.namedItem('pf2e-spell-highlighter.gmId').value = settings.gmId;
     document.body.append(form);
@@ -75,7 +78,7 @@ try {
   settings.gmId = '';
   game.user.isGM = false;
   let form = settingsForm();
-  assert(!form.querySelector('input[type=password], #psh-clear-key, #psh-test-connection, [name$=".providerUrl"], [name$=".model"], [name$=".summaryMode"], [name$=".summaryPrompt"]'), 'player has no provider or summary controls');
+  assert(!form.querySelector('input[type=password], #psh-clear-key, #psh-test-connection, [name$=".providerUrl"], [name$=".model"], [name$=".summaryMode"], [name$=".summaryPrompt"], [name$=".requestTimeout"], [name$=".retryOnce"], [name$=".debugLogging"]'), 'player has no provider or summary controls');
   form.remove();
   game.user.isGM = true;
   form = settingsForm();
@@ -89,6 +92,14 @@ try {
   for (const width of [320, 1280]) {
     form.style.width = `${width}px`;
     assert(prompt.scrollWidth <= prompt.clientWidth && prompt.getBoundingClientRect().width <= width, 'prompt fits narrow and wide form');
+  }
+  for (const width of [320, 1280]) {
+    form.style.width = `${width}px`;
+    for (const name of ['requestTimeout', 'retryOnce', 'debugLogging']) {
+      const control = form.querySelector(`#${name}`);
+      control.focus();
+      assert(control.labels.length === 1 && document.activeElement === control && control.getBoundingClientRect().width <= width, 'native settings labeled, focusable and fit form');
+    }
   }
   form.style.width = '';
   let password = form.querySelector('input[type=password]');
@@ -270,8 +281,10 @@ try {
   const completed = await processCompendium();
   assert(completed.completed === 1 && completed.skipped === 1 && completed.pending === 0 && calls === 2, 'incremental bulk');
   fail = true;
+  settings.retryOnce = true;
   const forced = await processCompendium({ force: true });
-  assert(forced.failed === 2 && calls === 4, 'force failure counted');
+  settings.retryOnce = false;
+  assert(forced.failed === 2 && calls === 4 && forced.lastFailure.includes('HTTP 503'), 'force failure counted and never retried');
   const original = await spellContent(more);
   assert((await cache.get(original.hash, original.text))?.[0] === original.text, 'force failure preserves cache');
   fail = false;
@@ -543,6 +556,95 @@ try {
   globalThis.fetch = summaryFetch;
   assert((await processCompendium()).skipped === 1 && calls === beforeStyle + 3 && await cache.get(oldHash, markupEdit.text), 'reverting style reuses existing cache and preserves old entries');
   assert(!JSON.stringify(await cache.exportData()).includes(style), 'export omits summary style');
+  // Seven synthetic choices, 35 positional controls across movement, arrival and departure.
+  const warnings = [];
+  globalThis.ui = { notifications: { warn: value => warnings.push(value) } };
+  settings.retryOnce = true;
+  const choices = Array.from({ length: 7 }, (_, i) => {
+    const n = i * 5, name = `Construct ${i + 1}`, uuid = `Compendium.synthetic.Item.Option${i}`;
+    const prefix = `${name}: Speed ${20 + i * 5} ft. Arrive: `;
+    return {
+      source: `${prefix}@Template[burst|distance:10]{Area} @Check[reflex]{Reflex} @Damage[1d6[fire]]{Heat}. Depart: @UUID[${uuid}]{Mark} @Check[will]{Will}.`,
+      html: `${prefix}<a data-effect-area="" class="effect-area" data-type="burst" data-distance="10"><i inert></i>Area</a> <a data-pf2-check="reflex">Reflex</a> <a data-damage-roll="fire">Heat</a>. Depart: <a data-uuid="${uuid}">Mark</a> <a data-pf2-check="will">Will</a>.`,
+      bullets: [`${name}: Speed ${20 + i * 5} ft.`, `> Arrive: {{${n}}} {{${n + 1}}} {{${n + 2}}}.`, `> Depart: {{${n + 3}}} {{${n + 4}}}.`],
+    };
+  });
+  const complex = msg('complex', choices.map(c => c.source).join(' '));
+  complex.item.name = 'Seven constructs';
+  const complexRoot = makeCard(choices.map(c => c.html).join(' '));
+  const complexContent = await spellContent(complex.item, true);
+  const complexBullets = choices.flatMap(c => c.bullets);
+  const controls = [...complexRoot.querySelectorAll('a')];
+  assert(complexContent.tokens.length === 35 && controls.length === 35, '35 synthetic placeholders and controls');
+  let attempts = 0;
+  const reply = bullets => Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(bullets) } }] });
+  const diagnostics = [];
+  const originalDebug = console.debug;
+  console.debug = (...args) => diagnostics.push(args);
+  settings.debugLogging = true;
+  globalThis.fetch = async (_url, options) => {
+    const body = JSON.parse(options.body);
+    assert(body.max_tokens === 8192 && body.messages[0].content.includes('preserve each named option'), 'larger budget and option guardrail');
+    return reply(++attempts === 1 ? complexBullets.slice(0, -1) : complexBullets);
+  };
+  onCreateMessage(complex); onRenderMessage(complex, complexRoot);
+  await until(() => complexRoot.querySelector('.psh-summary'));
+  assert(attempts === 2 && warnings.length === 0 && controls.every(a => complexRoot.querySelector('.psh-summary').contains(a)), 'missing placeholders retried quietly; all 35 native controls preserved');
+  assert(diagnostics.length === 2 && diagnostics[0][1].category === 'placeholders' && diagnostics[1][1].attempt === 2 && !JSON.stringify(diagnostics).includes('Construct'), 'safe attempt metadata only');
+  console.debug = originalDebug; settings.debugLogging = false;
+
+  const cast = (id, text = `Only ${id} applies.`) => {
+    const message = msg(id, text), root = makeCard(text);
+    message.item.name = `<img src=x onerror=alert(1)>${id} ` + 'X'.repeat(300);
+    onCreateMessage(message); onRenderMessage(message, root);
+    return { message, root };
+  };
+  for (const status of [429, 502, 403]) {
+    attempts = 0;
+    const before = warnings.length;
+    globalThis.fetch = async () => { attempts++; return new Response('<img src=x>private provider detail', { status, headers: status === 429 ? { 'Retry-After': '60' } : {} }); };
+    const { message, root } = cast(`Failure ${status}`);
+    await until(() => warnings.length > before);
+    assert(attempts === (status === 502 ? 2 : 1) && warnings.length === before + 1, 'bounded retry; auth and long Retry-After never retry');
+    assert(warnings.at(-1).includes(`HTTP ${status}`) && warnings.at(-1).includes(`Failure ${status}`) && warnings.at(-1).includes('Original spell text shown') && warnings.at(-1).length < 300 && !/[<>]|private provider detail|onerror/.test(warnings.at(-1)), 'distinct actionable redacted warning with bounded safe name');
+    onRenderMessage(message, root); await pause();
+    assert(warnings.length === before + 1 && !root.querySelector('.psh-summary'), 'rerender does not warn again or render invalid output');
+  }
+  attempts = 0;
+  globalThis.fetch = async () => { attempts++; return reply(['Missing control.']); };
+  const missing = msg('missing-twice', 'Only @Check[will]{Will}.');
+  missing.item.name = 'Missing twice';
+  const missingRoot = makeCard('Only <a data-pf2-check="will">Will</a>.');
+  onCreateMessage(missing); onRenderMessage(missing, missingRoot);
+  await until(() => warnings.some(w => w.includes('1 missing')));
+  assert(attempts === 2 && !missingRoot.querySelector('.psh-summary'), 'invalid retry fails closed with placeholder count');
+  const mismatch = msg('mismatch', '', { item: complex.item });
+  const mismatchRoot = makeCard(choices.map(c => c.html).join(' ').replace('data-pf2-check="will"', 'data-pf2-check="fortitude"'));
+  onCreateMessage(mismatch); onRenderMessage(mismatch, mismatchRoot);
+  await until(() => warnings.some(w => w.includes('controls do not match')));
+  assert(attempts === 2 && !mismatchRoot.querySelector('.psh-summary'), 'live cached control mismatch warns without retry');
+  const beforeHistory = warnings.length;
+  onRenderMessage(msg('history-mismatch', '', { item: complex.item }), makeCard('Unmatched history.'));
+  await pause();
+  assert(warnings.length === beforeHistory && attempts === 2, 'history mismatch is silent and cache-only');
+  // Recheck the toggle and eligibility after the first attempt, not only at cast creation.
+  attempts = 0;
+  globalThis.fetch = async () => { attempts++; return new Response('', { status: 408 }); };
+  cast('Toggle disabled');
+  await until(() => attempts === 1);
+  await pause();
+  settings.retryOnce = false;
+  await until(() => warnings.some(w => w.includes('HTTP 408')));
+  assert(attempts === 1, 'disabled retry stops after first attempt');
+  settings.retryOnce = true;
+  attempts = 0;
+  globalThis.fetch = async () => { attempts++; return new Response('', { status: 503 }); };
+  const staleRetry = cast('Stale retry');
+  await until(() => attempts === 1);
+  staleRetry.message.isContentVisible = false;
+  await new Promise(resolve => setTimeout(resolve, 320));
+  assert(attempts === 1 && !warnings.some(w => w.includes('Stale retry')), 'hidden cast during backoff never retries or warns');
+
   document.getElementById('result').textContent = 'PASS';
 } catch (error) {
   document.getElementById('result').textContent = `FAIL: ${error.stack}`;

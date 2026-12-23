@@ -17,6 +17,25 @@ test('summary output requires ordered exact tokens and plain nonempty strings', 
   for (const bad of [[], null, {}, 'abc', [null], [' '], ['{{0}}'], ['{{1}} {{0}}'], ['{{0}} {{0}} {{1}}'], ['{{0}} {{1}} {{2}}'], ['{{0}} {{01}}'], ['{{0}} {{1}} {2}'], ['{{0}} {{1}} <img>'], ['{{0}} {{1}} @Check[x]'], ['{{0}} {{1}} [[/r 1d6]]']]) assert.throws(() => validateSummary(bad, text));
 });
 
+test('provider reports missing, duplicate and reordered placeholders without revealing output', async t => {
+  const text = 'Use {{0}} then {{1}}.';
+  let output;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ choices: [{ message: { content: JSON.stringify(output) } }] }));
+  for (const [bullets, reason] of [
+    [['{{0}} private detail'], /1 missing, 0 duplicate/],
+    [['{{0}} {{0}} {{1}}'], /0 missing, 1 duplicate/],
+    [['{{1}} {{0}}'], /Placeholders reordered/],
+  ]) {
+    output = bullets;
+    await assert.rejects(requestClauses(text, { url: 'https://example.invalid', model: 'synthetic', prompt: DEFAULT_SUMMARY_PROMPT }, undefined, { context: [] }), error => {
+      assert.equal(error.category, 'placeholders');
+      assert.match(error.message, reason);
+      assert.doesNotMatch(error.message, /private detail|\{\{/);
+      return true;
+    });
+  }
+});
+
 test('nested summary qualifications allow siblings but reject orphan, empty, deeper and unsafe bullets', () => {
   const bullets = ['Chain: {{0}}', '> Target: {{1}}', '> Range: ≤30 ft.', 'Damage: +1d12'];
   assert.deepEqual(validateSummary(bullets, '{{0}} {{1}}'), bullets);

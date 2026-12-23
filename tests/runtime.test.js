@@ -122,9 +122,10 @@ test('test connection uses current values, never sends a saved key to a differen
   globalThis.game = { world: { id: 'world' }, user: { id: 'gm', isGM: true }, settings: { get: () => gmId } };
   t.after(() => { delete globalThis.game; });
   const calls = [];
+  let status = 200;
   t.mock.method(globalThis, 'fetch', async (endpoint, options) => {
     calls.push([endpoint, options.headers.Authorization, JSON.parse(options.body)]);
-    return Response.json({ choices: [{ message: { content: '[]' } }] });
+    return status === 200 ? Response.json({ choices: [{ message: { content: '[]' } }] }) : new Response('private detail', { status });
   });
   saveProviderKey(url, 'synthetic-key');
   const original = [...rows];
@@ -139,6 +140,11 @@ test('test connection uses current values, never sends a saved key to a differen
   assert.equal(calls[0][2].model, 'unsaved-model');
   assert.equal(calls[0][2].messages[1].content, 'The target can move only once per turn.');
   assert.deepEqual([...rows], original);
+  status = 429;
+  const timeout = t.mock.method(AbortSignal, 'timeout', () => new AbortController().signal);
+  await assert.rejects(testProviderConnection(url, 'model', '', false, 999), /HTTP 429/);
+  assert.equal(calls.length, 5);
+  assert.equal(timeout.mock.calls[0].arguments[0], 180000);
   for (const designation of ['', 'other-gm']) {
     gmId = designation;
     await assert.rejects(processCompendium(), /Select this GM/);
@@ -151,7 +157,7 @@ test('test connection uses current values, never sends a saved key to a differen
   await assert.rejects(processCompendium(), /Select this GM/);
   await assert.rejects(clearCache(), /Select this GM/);
   await assert.rejects(saveImport({ version: 1, entries: [] }), /Select this GM/);
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 5);
 });
 
 test('Foundry settings and hooks register only on supported version, with opt-in defaults', async () => {
@@ -187,7 +193,11 @@ test('Foundry settings and hooks register only on supported version, with opt-in
     assert.equal(settings.get('summaryMode').scope, 'client');
     assert.equal(settings.get('summaryPrompt').scope, 'client');
     assert.equal(settings.get('summaryPrompt').name, 'Summary prompt');
-    assert.match(settings.get('summaryPrompt').default, /GM quick reference/);
+    assert.match(settings.get('summaryPrompt').default, /PF2e GM combat reference card/);
+    for (const [name, value] of [['requestTimeout', 60], ['retryOnce', true], ['debugLogging', false]]) {
+      assert.equal(settings.get(name).default, value);
+      assert.equal(settings.get(name).scope, 'client');
+    }
     assert.equal(settings.get('autoRequest').default, false);
     assert.equal(settings.get('providerUrl').scope, 'client');
     assert.equal(settings.get('model').scope, 'client');

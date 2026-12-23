@@ -1,4 +1,5 @@
 import { cache, isDesignatedGM, summaryMode, processCompendium, saveImport, clearCache } from "./runtime.js";
+import { safeReason } from './provider.js';
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 
@@ -88,9 +89,9 @@ export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
     this.#refresh();
     try {
       await task();
-    } catch {
-      // Provider and file errors may contain sensitive data. Keep the UI message actionable but generic.
-      this.#status[area] = failure;
+    } catch (error) {
+      // Only allowlisted provider reasons may reach the status text.
+      this.#status[area] = area === 'process' ? `${safeReason(error, 'config')} ${failure}` : failure;
     } finally {
       this.#busy = false;
       this.#refresh();
@@ -127,14 +128,14 @@ export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
           force, signal: controller.signal,
           onProgress: progress => {
             this.#progress = { ...progress };
-            if (!controller.signal.aborted) this.#status.process = `Processing compendium… ${progress.total - progress.pending} of ${progress.total} checked.`;
+            if (!controller.signal.aborted) this.#status.process = `Processing compendium… ${progress.total - progress.pending} of ${progress.total} checked.${progress.lastFailure ? ` Last failure: ${progress.lastFailure}` : ''}`;
             this.#refresh();
           }
         }) ?? this.#progress;
         if (controller.signal.aborted || this.#progress.failed || this.#progress.pending) {
-          const outcome = this.#progress.authFailed ? "Provider denied access. Check the API key in module settings and model permissions."
+          const outcome = this.#progress.authFailed ? "Run stopped: access denied."
             : controller.signal.aborted ? "Run cancelled." : "Run ended with unfinished spells.";
-          this.#status.process = `${outcome} ${force ? "Run Force reprocess again in this session to resume; normal processing skips cached results." : "Run Process compendium again to resume or retry."}`;
+          this.#status.process = `${outcome}${this.#progress.lastFailure ? ` Last failure: ${this.#progress.lastFailure}` : ''} ${force ? "Run Force reprocess again in this session to resume; normal processing skips cached results." : "Run Process compendium again to resume or retry."}`;
         } else this.#status.process = "Compendium run complete.";
       } catch (error) {
         if (!controller.signal.aborted) throw error;

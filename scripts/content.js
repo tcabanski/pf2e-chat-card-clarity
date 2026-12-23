@@ -1,6 +1,6 @@
 const BLOCK = "address, article, aside, blockquote, br, dd, div, dl, dt, figcaption, figure, footer, h1, h2, h3, h4, h5, h6, header, hr, li, main, ol, p, pre, section, table, td, th, tr, ul";
 const HIDDEN = "script, style, template, noscript, [hidden], [aria-hidden='true']";
-const INTERACTIVE = "a, button, input, select, textarea, label, summary, svg, math, [role='button'], [role='link'], [contenteditable]:not([contenteditable='false']), [tabindex], [data-action], [data-roll], [data-pf2-check], [data-pf2-effect-area], [data-damage-roll], [draggable='true'], .inline-roll, .content-link, .action-glyph";
+const INTERACTIVE = "a, button, input, select, textarea, label, summary, svg, math, [role='button'], [role='link'], [contenteditable]:not([contenteditable='false']), [tabindex], [data-action], [data-roll], [data-pf2-check], [data-pf2-effect-area], [data-effect-area], [data-damage-roll], [draggable='true'], .inline-roll, .content-link, .action-glyph";
 const MARKER = "span.psh-highlight";
 
 // Keep labels deterministic: never resolve UUIDs, evaluate rolls or use actor-specific DCs.
