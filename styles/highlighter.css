@@ -293,6 +293,12 @@
   text-shadow: none;
   text-decoration: underline;
 }
+.pf2e.chat-card button.psh-reprocess:disabled {
+  opacity: 1;
+  color: inherit;
+  text-decoration: none;
+  cursor: default;
+}
 .pf2e.chat-card button.psh-reprocess:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 @media (any-pointer: coarse), (max-width: 700px) {
   .pf2e.chat-card button.psh-reprocess { min-height: 44px; min-width: 44px; }

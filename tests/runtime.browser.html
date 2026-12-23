@@ -424,6 +424,10 @@ try {
   settings.summaryPromptOverride = JSON.stringify(DEFAULT_SUMMARY_PROMPT); onSummaryPromptChange();
   await new Promise(resolve => setTimeout(resolve, 90));
   assert(calls === 0, 'detached live cards never initiate requests before insertion');
+  for (const root of [first, second]) {
+    const status = root.querySelector('.psh-reprocess');
+    assert(status.disabled && status.textContent === 'Summarizing spell…', 'queued cards awaiting connection have non-action status');
+  }
   collapsed.prepend(first, second);
   await until(() => marked(first) && marked(second));
   assert(calls === 1 && marked(first) === conciseText && marked(second) === conciseText, 'both creation orders, one hash request; pinning identical style does not cancel');
@@ -866,7 +870,7 @@ try {
   let confirms = 0, answer = true, replyMode = 'summary', manualCalls = 0, manualGate;
   foundry.applications.api.DialogV2 = { confirm: async options => {
     confirms++;
-    assert(options.content.includes('cost money') && !options.content.includes(manualText), 'safe native confirmation discloses cost');
+    assert(options.content.includes('cost money') && !options.content.includes(manualText) && options.no.default && !options.yes.default, 'safe native confirmation discloses cost and defaults to Cancel');
     return await answer;
   } };
   const manualBodies = [];
@@ -887,8 +891,12 @@ try {
   assert(reprocess && reprocess.type === 'button' && !reprocess.closest('section.card-content') && manualRoot.querySelectorAll('.psh-reprocess').length === 1 && !manualCalls, 'quiet idempotent native action outside description, cached original never auto-requests');
   const cardClicks = [];
   manualRoot.addEventListener('click', () => cardClicks.push(true));
-  answer = false;
+  let cancelConfirm;
+  answer = new Promise(resolve => { cancelConfirm = resolve; });
   reprocess.click();
+  await until(() => confirms === 1);
+  assert(reprocess.disabled && reprocess.textContent !== 'Reprocessing spell…', 'confirmation is not processing');
+  cancelConfirm(false);
   await until(() => !reprocess.disabled);
   assert(confirms === 1 && !manualCalls && document.activeElement === reprocess && !cardClicks.length, 'cancel leaves original and restores focus; no chat click');
   answer = true;
@@ -902,6 +910,7 @@ try {
   replyMode = 'failure';
   reprocess.click();
   await until(() => !reprocess.disabled);
+  assert(reprocess.textContent === 'Retry summary', 'manual provider failure offers retry');
   assert(manualCalls === 2 && originalCardHTML(manualRoot) === safeHTML && JSON.stringify(await cache.get(manualContent.hash, manualContent.sections)) === safeCache, 'manual provider failure never retries or replaces safe cache/display');
   const put = cache.put;
   cache.put = async () => { throw new Error('private cache failure'); };
@@ -937,7 +946,7 @@ try {
   manualGate = new Promise(resolve => { releaseManual = resolve; });
   staleButton.click();
   await until(() => manualCalls === 4);
-  assert(staleButton.disabled && manualCalls === 4, 'manual pending action disabled');
+  assert(staleButton.disabled && staleButton.textContent === 'Reprocessing spell…' && manualCalls === 4, 'manual pending action disabled');
   await clearCache().then(() => { throw new Error('maintenance overlapped manual request'); }, () => {});
   await processCompendium().then(() => { throw new Error('bulk overlapped manual request'); }, () => {});
   settings.model = 'synthetic/second'; registered.get('model').onChange();
@@ -950,6 +959,7 @@ try {
   await pause();
   staleButton.click();
   await until(() => !staleButton.disabled);
+  assert(staleButton.textContent === 'Reprocess spell', 'retaining original restores normal action');
   assert(manualCalls === 5 && manualBodies[4].model === 'synthetic/second' && manualBodies[4].reasoning_effort === 'medium' && (await cache.get(otherModel.hash, otherModel.sections))?.original && !marked(manualRoot), 'original result safely replaces only selected model/effort cache');
   const outcomes = manualLogs.filter(([label]) => label === 'PF2e Chat Card Clarity outcome').map(([, data]) => data);
   for (const status of ['displayed', 'provider-server-failure', 'cache-failure', 'stale', 'model-original']) assert(outcomes.some(data => data.status === status && data.cache === 'refresh'), `manual diagnostic ${status}`);
@@ -998,6 +1008,9 @@ try {
   };
   onCreateMessage(liveEffort); onRenderMessage(liveEffort, liveEffortRoot);
   const liveEffortContent = await spellContent(liveEffort.item);
+  await until(() => liveAttempts === 1);
+  const retrying = liveEffortRoot.querySelector('.psh-reprocess');
+  assert(retrying.disabled && retrying.textContent === 'Summarizing spell…', 'live backoff remains summarizing');
   await until(async () => (await cache.get(liveEffortContent.hash, liveEffortContent.sections))?.original);
   assert(liveAttempts === 2 && manualBodies.slice(-2).every(body => body.reasoning_effort === 'max'), 'live retry uses same saved effort');
   const lateEffort = msg('late-effort', 'Only selected living creatures may cross this otherwise impassable barrier.');
@@ -1012,6 +1025,115 @@ try {
   await pause();
   assert(liveAttempts === 3 && await cache.get(lateContent.hash, lateContent.sections) === null && !marked(lateRoot), 'effort change cancels in-flight live without write or retry');
   console.debug = originalDebug;
+  // Real delayed synthetic live request: early click, other history and matching hash.
+  settings.autoRequest = true;
+  settings.retryOnce = false;
+  const slowText = 'Only creatures bearing the silver insignia may enter the vault during this encounter.';
+  const slow = msg('slow-live', slowText), same = msg('slow-history', slowText, { timestamp: Date.now() - 300_000 });
+  const different = msg('different-history', manualText, { timestamp: Date.now() - 300_000 });
+  for (const message of [slow, same, different]) game.messages.set(message.id, message);
+  const slowRoot = makeCard(slowText), sameRoot = makeCard(slowText), differentRoot = makeCard(manualText);
+  slowRoot.firstElementChild.insertAdjacentHTML('beforeend', '<div class="card-buttons"><button>Roll damage</button></div><footer>Spell</footer>');
+  const action = root => root.querySelector('.psh-reprocess');
+  let releaseSlow, slowCalls = 0;
+  const slowGate = new Promise(resolve => { releaseSlow = resolve; });
+  globalThis.fetch = async () => { slowCalls++; await slowGate; return new Response('', { status: 503 }); };
+  const beforeEarly = [confirms, notices.length];
+  onCreateMessage(slow); onRenderMessage(slow, slowRoot);
+  assert(action(slowRoot).disabled && action(slowRoot).previousElementSibling.classList.contains('card-buttons') && action(slowRoot).nextElementSibling.tagName === 'FOOTER', 'initial render is never actionable and stays after rolls');
+  action(slowRoot).click();
+  await until(() => slowCalls === 1);
+  onRenderMessage(same, sameRoot); onRenderMessage(different, differentRoot);
+  await until(() => action(differentRoot).textContent === 'Waiting for another spell…' && action(sameRoot).textContent === 'Summarizing spell…');
+  onRenderMessage(slow, slowRoot);
+  await until(() => action(slowRoot).textContent === 'Summarizing spell…');
+  for (const root of [slowRoot, sameRoot]) {
+    const button = action(root);
+    assert(button.disabled && button.textContent === 'Summarizing spell…', 'same hash status while live request is pending');
+    assert(button.getAttribute('aria-live') === 'polite', 'status updates announced politely on native button');
+    for (const [foreground, background] of [['rgb(30, 30, 30)', '#f5f5f5'], ['rgb(240, 240, 240)', '#202020']]) {
+      Object.assign(root.style, { color: foreground, backgroundColor: background });
+      const style = getComputedStyle(button);
+      assert(style.textDecorationLine === 'none' && style.cursor !== 'pointer' && style.color === foreground && style.opacity === '1', 'disabled status remains readable without action styling in both themes');
+      assert(button.getBoundingClientRect().width <= 320 && button.getBoundingClientRect().height >= 32, 'status fits narrow card in native spot');
+    }
+    button.click();
+  }
+  assert(confirms === beforeEarly[0] && notices.length === beforeEarly[1], 'early click produces no warning or confirmation');
+  const phone = document.createElement('iframe');
+  phone.style.width = '320px';
+  phone.srcdoc = '<link rel="stylesheet" href="../styles/highlighter.css">' + slowRoot.innerHTML;
+  const phoneLoaded = new Promise(resolve => phone.addEventListener('load', resolve, { once: true }));
+  document.body.append(phone);
+  await phoneLoaded;
+  const phoneBounds = action(phone.contentDocument).getBoundingClientRect();
+  assert(phoneBounds.width <= 320 && phoneBounds.height >= 44, 'status has readable mobile target in a 320px viewport');
+  phone.remove();
+  // Simulate a stale enabled control to exercise the first race guard itself.
+  action(sameRoot).disabled = false; action(sameRoot).click();
+  assert(action(sameRoot).disabled && notices.at(-1).includes('This spell is already being summarized. Please wait.') && confirms === beforeEarly[0], 'stale click receives plain same-spell guard');
+  releaseSlow();
+  await until(() => action(slowRoot).textContent === 'Retry summary' && !action(sameRoot).disabled && !action(differentRoot).disabled);
+  assert(slowCalls === 1 && notices.length === beforeEarly[1] + 2 && notices.at(-1).includes('HTTP 503') && action(sameRoot).textContent === 'Retry summary', 'actual provider failure still warns and matching cards offer retry');
+  onRenderMessage(slow, slowRoot);
+  await until(() => !action(slowRoot).disabled);
+  assert(action(slowRoot).textContent === 'Retry summary' && slowCalls === 1, 'failed live rerender preserves manual retry');
+  // Compendium blocks manual refresh even for history cache hits; restore after cancellation.
+  let releaseIndex;
+  const indexGate = new Promise(resolve => { releaseIndex = resolve; });
+  const pack = game.packs.get('pf2e.spells-srd'), getIndex = pack.getIndex;
+  pack.getIndex = async () => { await indexGate; return []; };
+  const cancelBulk = new AbortController();
+  const runningBulk = processCompendium({ signal: cancelBulk.signal });
+  assert(action(differentRoot).disabled && action(differentRoot).textContent === 'Waiting for compendium processing…', 'bulk gate reflected immediately');
+  const detachedHistory = makeCard(manualText); detachedHistory.remove();
+  onRenderMessage(different, detachedHistory);
+  await pause();
+  cancelBulk.abort(); releaseIndex(); await runningBulk;
+  pack.getIndex = getIndex;
+  assert(!action(differentRoot).disabled && action(differentRoot).textContent === 'Reprocess spell' && !action(detachedHistory).disabled, 'bulk cancellation restores connected and detached actions');
+  // A live cast can start while confirmation is open; the post-confirm guard must recheck.
+  let answerRace, releaseRace;
+  answer = new Promise(resolve => { answerRace = resolve; });
+  const raceGate = new Promise(resolve => { releaseRace = resolve; });
+  globalThis.fetch = async () => { slowCalls++; await raceGate; return reply({ original: true }); };
+  action(sameRoot).click();
+  await until(() => confirms === beforeEarly[0] + 1);
+  assert(action(sameRoot).disabled && action(sameRoot).textContent === 'Retry summary', 'retry confirmation is not reprocessing');
+  const recastSlow = msg('slow-recast', slowText), recastSlowRoot = makeCard(slowText);
+  game.messages.set(recastSlow.id, recastSlow);
+  onCreateMessage(recastSlow); onRenderMessage(recastSlow, recastSlowRoot);
+  await until(() => slowCalls === 2);
+  answerRace(true);
+  await until(() => notices.at(-1).includes('This spell is already being summarized. Please wait.'));
+  releaseRace();
+  await until(() => !action(recastSlowRoot).disabled && !action(sameRoot).disabled);
+  assert(slowCalls === 2 && action(sameRoot).textContent === 'Reprocess spell', 'confirmation race adds no manual request; successful original clears retry');
+  // Existing matching message ids retain same-spell status after effort changes, without rerender.
+  settings.reasoningEffort = 'high'; registered.get('reasoningEffort').onChange();
+  await pause();
+  assert(slowCalls === 2, 'effort reset does not request summaries');
+  let releaseReset;
+  const resetGate = new Promise(resolve => { releaseReset = resolve; });
+  globalThis.fetch = async () => { slowCalls++; await resetGate; return reply({ original: true }); };
+  action(sameRoot).click();
+  await until(() => slowCalls === 3);
+  assert([slowRoot, sameRoot].every(root => action(root).disabled && action(root).textContent === 'Reprocessing spell…'), 'existing matching cards show reprocessing after effort change');
+  assert(action(differentRoot).textContent === 'Waiting for another spell…', 'unrelated card still waits after effort change');
+  releaseReset();
+  await until(() => !action(sameRoot).disabled && !action(slowRoot).disabled);
+  settings.reasoningEffort = 'medium'; registered.get('reasoningEffort').onChange();
+  await pause();
+  assert(slowCalls === 3, 'second effort reset does not request summaries');
+  const resetLive = msg('reset-live', slowText), resetLiveRoot = makeCard(slowText);
+  game.messages.set(resetLive.id, resetLive);
+  const resetLiveGate = new Promise(resolve => { releaseReset = resolve; });
+  globalThis.fetch = async () => { slowCalls++; await resetLiveGate; return reply({ original: true }); };
+  onCreateMessage(resetLive); onRenderMessage(resetLive, resetLiveRoot);
+  await until(() => slowCalls === 4);
+  assert([slowRoot, sameRoot, resetLiveRoot].every(root => action(root).disabled && action(root).textContent === 'Summarizing spell…'), 'existing matching cards show summarizing after effort change');
+  releaseReset();
+  await until(() => !action(resetLiveRoot).disabled && !action(sameRoot).disabled);
   delete game.messages;
   document.getElementById('result').textContent = 'PASS';
 } catch (error) {

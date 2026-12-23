@@ -30,6 +30,9 @@ test('one shared hash request and bounded concurrency, including after failure',
   await Promise.resolve();
   assert.deepEqual(calls, [0, 1]);
   assert.equal(queue.busy, true);
+  assert.equal(queue.has('a'), true);
+  assert.equal(queue.has('c'), true, 'queued hash is already busy');
+  assert.equal(queue.has('other'), false);
   gates[1].resolve();
   await expectedFailure;
   await new Promise(resolve => setImmediate(resolve));
@@ -40,6 +43,9 @@ test('one shared hash request and bounded concurrency, including after failure',
   assert.equal(await queue.run('b', () => 'retry'), 'retry');
   assert.equal(peak, 2);
   assert.equal(queue.busy, false);
+  assert.equal(queue.has('a'), false);
+  assert.equal(queue.has('b'), false);
+  assert.equal(queue.has('c'), false);
 });
 
 test('freshness requires a post-ready, recent document timestamp (event gate is separate)', () => {

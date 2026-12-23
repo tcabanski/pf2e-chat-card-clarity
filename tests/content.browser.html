@@ -288,6 +288,95 @@ try {
   assert(showSummary(root, stats, { sections: [{ id: 0, bullets: statBullets }, { id: 1, bullets: ['Move away.'] }] }) === 'displayed', 'stat formatting status');
   assert([...root.querySelectorAll('.psh-summary li')].map(n => n.textContent).join('|') === ['Size: Large; Speed: 60 ft.', 'Speed: 30 ft.', 'Speed: 40 ft.', 'Size: Huge; Speed: 50 ft., fly 80 ft.', 'Failure: Falls', 'Failure: –20-ft. penalty', 'Failure –20 ft.', 'Failure: -20 ft.', 'Failure: falls', 'Success: moves', 'Critical Success: Unaffected', 'Failure to do so ends effect.', 'Increase Speed 10 ft.', 'Speed 60 creatures to safety.', 'Move away.'].join('|'), 'normalize stat and outcome labels only, preserving negatives and prose');
   clearSummary(root);
+  // Presentation only: reuse the exact same cached bullets and native controls.
+  const phaseCases = [
+    ['void', 'Damage: {{0}}; each foe in a {{1}}; basic Fort', 'Damage: 2d6 void; Area: each foe in a Burst; Save: basic Fort'],
+    ['force', 'Each foe in a {{2}} pushed 100 ft. away unless successful at Fort save', 'Area: Each foe in a Burst; Save: Fort; Failure: Pushed 100 ft. away'],
+    ['electricity', 'Two 1,200-ft. lines of electricity; one from each of her heads', 'Area: Two 1,200-ft. lines of electricity; one from each of her heads'],
+    ['cold', 'All creatures within a {{3}}; Ref save', 'Area: All creatures within a Burst; Save: Ref'],
+    ['teleportation', 'Each foe in a {{4}} pulled 50 ft. toward center unless successful at Fort save', 'Area: Each foe in a Burst; Save: Fort; Failure: Pulled 50 ft. toward center'],
+    ['auditory, mental', 'All foes within 60 ft. who can hear the singer; Will save', 'Area: All foes within 60 ft. who can hear the singer; Save: Will'],
+    ['acid', 'Damage: {{5}} + {{6}}; each creature in a 1,200-ft. line; basic Fort', 'Damage: 3d6 acid + 1d6 acid; Area: each creature in a 1,200-ft. line; Save: basic Fort'],
+    ['force', 'Each foe in a {{7}} pushed 10 ft. away unless successful at basic Fort save', 'Each foe in a Burst pushed 10 ft. away unless successful at basic Fort save'],
+    ['mental', 'All foes within 60 ft. who cannot hear the singer; Will save', 'All foes within 60 ft. who cannot hear the singer; Will save'],
+    ['force', 'Each foe in a {{8}} pushed 10 ft. away unless successful at Fort save or immune', 'Each foe in a Burst pushed 10 ft. away unless successful at Fort save or immune'],
+    ['electricity', 'Two 1,200-ft. lines of electricity; one from each of her heads if both are free', 'Two 1,200-ft. lines of electricity; one from each of her heads if both are free'],
+    ['cold', 'All creatures within a {{9}}; Ref save', 'All creatures within a Ward; Ref save'],
+    ['electricity', 'Two 1,200-ft. lines of electricity; one from each of Example’s heads', 'Area: Two 1,200-ft. lines of electricity; one from each of Example’s heads'],
+    ['electricity', "Two 20-ft. lines of electricity; one from each of Sample's heads", "Area: Two 20-ft. lines of electricity; one from each of Sample's heads"],
+    ['mental', 'All foes within 60 ft. who can hear Sample; Will save', 'Area: All foes within 60 ft. who can hear Sample; Save: Will'],
+    ['fire', 'Damage: {{10}}; each creature along either line; basic Ref', 'Damage: 4d6 fire; Area: each creature along either line; Save: basic Ref'],
+    ['fire', 'Damage: {{11}}; each creature within a {{12}}; basic Ref', 'Damage: 4d6 fire; Area: each creature within a Burst; Save: basic Ref'],
+    ['fire', 'Damage: {{13}}; all creatures in a {{14}}; basic Ref', 'Damage: 4d6 fire; Area: all creatures in a Burst; Save: basic Ref'],
+    ['mental', 'Each enemy within a {{15}} under the effects of a spell; Fort save', 'Area: Each enemy within a Burst under the effects of a spell; Save: Fort'],
+    ['fire', 'Erupts from ground where summoned; Damage: {{16}}; all creatures in a {{17}}; basic Ref', 'Erupts from ground where summoned; Damage: 4d6 fire; Area: all creatures in a Burst; Save: basic Ref'],
+    ['fire', 'Damage: {{18}}; beams target each of your enemies within 200 ft. of Sample; basic Ref', 'Damage: 4d6 fire; Area: beams target each of your enemies within 200 ft. of Sample; Save: basic Ref'],
+    ['cold', 'Mist in a {{19}} centered on Sample; lasts 1 minute', 'Area: Mist in a Burst centered on Sample; lasts 1 minute'],
+    ['fire', 'Damage: {{20}}; any creature within area at end of its turn; basic Fort', 'Damage: 4d6 fire; Area: any creature within area at end of its turn; Save: basic Fort'],
+    ['fire', 'Damage: {{21}}; each creature along either line; basic Ref', 'Damage: Burst; each creature along either line; basic Ref'],
+    ['cold', 'Mist in a {{22}} centered on Sample; lasts 1 minute', 'Mist in a Ward centered on Sample; lasts 1 minute'],
+    ['fire', 'Damage: {{23}}; each creature along either line; basic Ref if exposed', 'Damage: 4d6 fire; each creature along either line; basic Ref if exposed']
+  ];
+  const burst = '@Template[burst|distance:10]{Burst}';
+  const fire = '@Damage[4d6[fire]]';
+  const ward = '@UUID[Compendium.synthetic.Item.Ward]{Ward}';
+  const rawSlots = ['@Damage[2d6[void]]', ...Array(4).fill(burst), '@Damage[3d6[acid]]', '@Damage[1d6[acid]]', burst, burst, ward,
+    fire, fire, burst, fire, burst, burst, fire, burst, fire, burst, fire, burst, ward, fire];
+  const compactRaw = '<p>Choose one of the following forms.</p><ul>' + phaseCases.map(([trait, bullet], i) =>
+    `${i % 2 === 0 ? `<li><strong>Form ${i}</strong> <strong>Arrive</strong>` : '<strong>Depart</strong>'} (${trait}) ${bullet.replace(' + ', ' plus ').replace(/\{\{(\d+)\}\}/g, (_, n) => rawSlots[n])}${i % 2 ? '</li>' : ' '}`).join('') + '</ul>';
+  const compactContent = await spellContent(item(compactRaw));
+  root.innerHTML = compactRaw.replace(/@Damage\[([^\[]+)\[([^\]]+)\]\]/g, '<a class="inline-damage">$1 $2</a>')
+    .replaceAll('@Template[burst|distance:10]{Burst}', '<a data-effect-area>Burst</a>')
+    .replaceAll(ward, '<a data-uuid="Compendium.synthetic.Item.Ward">Ward</a>');
+  const compactControls = [...root.querySelectorAll('a')];
+  const compactModel = output(compactContent);
+  let phaseIndex = 0;
+  for (const s of compactContent.sections.filter(s => s.kind === 'phase')) {
+    const [trait, bullet] = phaseCases[phaseIndex++];
+    compactModel.sections[s.id].bullets = [`(${trait}) ${bullet}`];
+    if (phaseIndex === 1) compactModel.sections[s.id].bullets.push('> Only if exposed.');
+  }
+  const cachedModel = JSON.stringify(compactModel);
+  assert(showSummary(root, compactContent, compactModel) === 'displayed', 'compact choice phases render');
+  root.querySelector('.psh-summary-expand').click();
+  const compactPhases = [...root.querySelectorAll('details > ul > li')];
+  assert(compactPhases.map(n => [...n.childNodes].filter(c => c.nodeName !== 'UL').map(c => c.textContent).join('')).join('|') === phaseCases.map(c => c[2]).join('|'), 'only exact phase patterns normalized, recipients and save degrees retained');
+  assert(root.querySelector('details ul ul li').textContent === 'Only if exposed.' && compactControls.every((n, i) => root.querySelectorAll('details a')[i] === n), 'nested qualification and live control order retained');
+  assert(JSON.stringify(compactModel) === cachedModel && root.scrollWidth <= root.clientWidth, 'cached bullets unchanged and compact layout fits');
+  root.querySelector('.psh-summary-toggle').click();
+  assert(compactControls.every((n, i) => root.querySelectorAll('a')[i] === n), 'compact choices restore originals');
+  clearSummary(root);
+
+  const perAction = 'You shoot a shard. For each additional action you use when Casting the Spell, increase the number of shards you shoot by one, to a maximum of three shards for 3 actions.';
+  const plusTwo = 'You shoot one additional shard with each action you spend.';
+  const shardBullet = 'Shards: 1 per action spent Casting the Spell; max. 3 shards for 3 actions';
+  const counteract = 'Counteract: Attempts to counteract magical light if globe overlaps its area or affects a creature affected by it';
+  const space = 'Size: Occupies space of a Gargantuan creature';
+  for (const [base, height, increment, expected] of [
+    [perAction, '+2', plusTwo, 'Shards: 1 per action (before heightening)'],
+    [perAction, '+2', plusTwo.replace('shoot', 'fire'), 'Shards: 1 per action (before heightening)'],
+    [perAction.replace('additional action you use', 'action you spend'), '+2', plusTwo, 'Shards: 1 per action (before heightening)'],
+    [perAction, '+1', plusTwo.replace('shoot', 'fire'), shardBullet],
+    [perAction, '+2', 'You fire one additional shard with each action you spend, if exposed.', shardBullet],
+    [perAction.replace('three shards', 'four shards'), '+2', plusTwo, shardBullet],
+    [perAction, '+1', plusTwo, shardBullet],
+    [perAction, '+2', 'You shoot one additional shard in total.', shardBullet]
+  ]) {
+    const raw = `<p><strong>Arrive</strong> ${base} Damage: ${fire}. The globe attempts to counteract magical light if the globe overlaps its area or affects a creature affected by it. It occupies the space of a Gargantuan creature.</p><p><strong>Depart</strong> Move away.</p><p><strong>Heightened (${height})</strong> ${increment}</p>`;
+    const compact = await spellContent(item(raw));
+    root.innerHTML = raw.replace(fire, '<a class="inline-damage">4d6 fire</a>');
+    const shardControl = root.querySelector('a');
+    const model = output(compact);
+    model.sections[0].bullets = [shardBullet, 'Damage: {{0}}', counteract, 'Counteract magical light: If areas overlap or this spell affects a creature in magical light', space, `> ${space}; cannot move`, 'Counteract: Attempts to counteract magical light only if globe overlaps its area', 'Size: Gargantuan', `${shardBullet}; only against foes`];
+    model.sections[1].bullets = ['All foes within 60 ft. who can hear the singer; Will save'];
+    assert(showSummary(root, compact, model) === 'displayed', 'compact stats render');
+    const card = root.querySelector('.psh-summary');
+    assert(card.querySelector('li').firstChild.textContent === 'Shards:' && card.querySelector('li').textContent === expected, 'shard count shortened only with supported heightening');
+    assert(card.querySelector('a') === shardControl && shardControl.textContent === '4d6 fire', 'shard damage control retained');
+    assert([...card.querySelectorAll('li')].filter(li => li.textContent === 'Counteract magical light: If areas overlap or a creature is affected by both').length === 2 && card.textContent.includes('Space: Gargantuan'), 'counteract conditions and occupied space clarified');
+    assert(card.textContent.includes(`Space: Gargantuan${space}; cannot move`) && card.textContent.includes('Counteract: Attempts to counteract magical light only if globe overlaps its area') && card.textContent.includes(`${shardBullet}; only against foes`) && card.textContent.includes('All foes within 60 ft. who can hear the singer; Will save'), 'near misses and standalone phase remain unchanged');
+    clearSummary(root);
+  }
   root.innerHTML = '<p>Only allies can pass.</p>';
   const concise = await spellContent(item(root.innerHTML));
   const before = root.innerHTML;

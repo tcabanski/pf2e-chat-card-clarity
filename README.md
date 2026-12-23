@@ -1,10 +1,10 @@
-# PF2e Chat Card Clarity — v0.4.0 test prerelease
+# PF2e Chat Card Clarity — v0.4.1 test prerelease
 
 AI-assisted combat reference summaries for **spell chat cards only**, in the designated GM's browser. Supports Foundry VTT **v14** and Pathfinder Second Edition **8.x** (integration based on PF2e 8.7.2). Does not edit spell or chat documents or change other clients' cards.
 
 ## Install
 
-For this test prerelease, once published, use the [v0.4.0 manifest](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.4.0/module.json) in Foundry's Setup → Add-on Modules → Install Module, or download [module.zip](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.4.0/module.zip). The stable manifest remains:
+For this test prerelease, once published, use the [v0.4.1 manifest](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.4.1/module.json) in Foundry's Setup → Add-on Modules → Install Module, or download [module.zip](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.4.1/module.zip). The stable manifest remains:
 
 ```text
 https://raw.githubusercontent.com/tcabanski/pf2e-chat-card-clarity/main/module.json
@@ -12,7 +12,7 @@ https://raw.githubusercontent.com/tcabanski/pf2e-chat-card-clarity/main/module.j
 
 Enable the module in your PF2e world. No dependencies required.
 
-**Updating:** Keep the existing module installed. Foundry's **Check Updates** follows the stable manifest; use the release manifest for this specific test version. Existing v3 storage is retained, but older cache entries will not match the new fingerprints (see Cache). Legacy blank prompts and exact shipped defaults follow the current built-in default; other saved prompts remain overrides.
+**Updating:** Keep the existing module installed. Foundry's **Check Updates** follows the stable manifest; use the release manifest for this specific test version. Existing v3 storage and matching 0.4.0 cached summaries are retained; no reprocessing is needed for the presentation-only refinements (see Cache). Legacy blank prompts and exact shipped defaults follow the current built-in default; other saved prompts remain overrides.
 
 **Fresh install:** Disable or uninstall PF2e Spell Highlighter (`pf2e-spell-highlighter`) first if installed. Its settings, credentials and cache are not migrated; its old cache exports cannot be imported.
 
@@ -22,15 +22,15 @@ Enable the module in your PF2e world. No dependencies required.
 2. Enter the full OpenAI-compatible **Chat completions URL** (e.g. `https://example.invalid/v1/chat/completions`), **Provider model**, **Reasoning effort** and optional **Provider API key**. The effort dropdown follows Provider model and is local to the GM's browser. **Provider default** omits `reasoning_effort`; **Low**, **Medium**, **High**, **Extra High** and **Maximum** send `low`, `medium`, `high`, `xhigh` and `max` respectively. Not all models accept or honor every setting. **Test Connection** checks the current unsaved form values (including effort) with synthetic text, without processing spells. Choose **Designated GM** and save.
 3. Open **Spell Cache** → **Process compendium** to summarize missing or changed spells from `pf2e.spells-srd`. Read the cost/privacy confirmation first. Cancel and rerun to resume or retry failures; HTTP 401/403 stops the run. **Reprocess all spells** deliberately requests even cached spells, replacing entries only on success. An interrupted force run can resume in the same page session with unchanged provider settings; after reload it starts over.
 4. Cached summaries appear automatically. Optionally enable **Request AI results for new spells**, off by default. Only new, visible, uncached spell cards in the designated GM's session trigger automatic requests; history, rerenders and edits do not. Compendium and live requests (including retry) use the saved reasoning effort.
-5. The designated GM can click **Reprocess spell** on a visible spell card and confirm the extra provider cost. This works even when automatic requests are off, bypasses only that spell's current cache key and makes one manual attempt using the saved provider settings, including effort. It is not a bulk operation and does not edit the chat document.
+5. The designated GM can click **Reprocess spell** on a visible spell card and confirm the extra provider cost. This works even when automatic requests are off, bypasses only that spell's current cache key and makes one manual attempt using the saved provider settings, including effort. It is not a bulk operation and does not edit the chat document. The card action shows **Summarizing spell…**, **Reprocessing spell…**, or **Waiting for compendium processing…** while pending, and **Retry summary** after failure. Retrying retains the same confirmation and provider cost rules.
 
-Improved formatting and the built-in prompt aim to keep useful rules sections while presenting compact saves/effects, source-based heightening, distinct choices and phases (such as Arrive/Depart), and sequential steps. Ambiguous linked comparison sections are kept verbatim from the source when safe, rather than condensed at the expense of their meaning or other useful sections. Named choices can expand individually or together. Cards with little benefit from summarization may retain the original; otherwise **Show original** / **Show summary** switches narrative without an AI request. Original enriched controls and generated spell statistics remain available. **Always consult the original for adjudication.**
+Version 0.4.1 refines display only: clearer occupied space and counteract wording, compact shard counts with source-supported heightening, and consistent labels for recognized Arrive/Depart choice effects. The built-in prompt, output safeguards, and cache fingerprints are unchanged. Ambiguous linked comparison sections are kept verbatim from the source when safe, rather than condensed at the expense of their meaning or other useful sections. Named choices can expand individually or together. Cards with little benefit from summarization may retain the original; otherwise **Show original** / **Show summary** switches narrative without an AI request. Original enriched controls and generated spell statistics remain available. **Always consult the original for adjudication.**
 
 **Summary prompt** shows the built-in prompt read-only by default. Check **Override default prompt** to edit a copy; saving pins the copy even if unchanged. Fixed output safeguards still apply. **Reset default** or unchecking the override previews the built-in prompt; rechecking before saving restores the draft. Saving while unchecked discards the override and follows future defaults. Cancel or close discards pending changes. Saving settings alone makes no paid requests.
 
 ## Cache
 
-The summary-only cache retains v3 JSON exports and browser IndexedDB storage, shared across worlds on the same Foundry origin. In 0.4.0, new fingerprints include the spell source, effective prompt, provider model and reasoning effort. **Older entries are not reused; no manual clearing is required.** New requests can incur additional costs. Changing any fingerprint input needs a matching entry; a model alias cannot distinguish changes to its upstream model or routing. Switching back to matching 0.4.0 settings can reuse results.
+The summary-only cache retains v3 JSON exports and browser IndexedDB storage, shared across worlds on the same Foundry origin. Fingerprints introduced in 0.4.0 include the spell source, effective prompt, provider model and reasoning effort. **Matching 0.4.0 entries work unchanged in 0.4.1; no manual clearing is required.** Entries from before 0.4.0 do not match. Changing any fingerprint input needs a matching entry; new requests can incur costs. A model alias cannot distinguish changes to its upstream model or routing. Switching back to matching settings can reuse results.
 
 Browsers may evict storage. Export a backup before clearing or changing browsers/origins. Import trusted v3 JSON files only; imports merge missing entries but do not make old fingerprints match. **Clear cache** removes all stored summaries for the browser/origin after confirmation; regenerating may incur costs. Exports contain no API keys or settings, but may include homebrew rules. Reopen or rerender cards to see updated cached results.
 
@@ -50,7 +50,7 @@ Use Node.js 22+ and Python 3.10+; no `npm install` needed.
 
 ```sh
 npm test
-python3 tools/build.py --version 0.4.0
+python3 tools/build.py --version 0.4.1
 ```
 
 The build runs syntax checks and Node standard library tests, validates manifest/version metadata and writes deterministic `dist/module.zip` and matching `dist/module.json`. The ZIP contains only explicitly allowed runtime files, with the manifest at its root. If Chromium is already installed, `node tests/browser-check.mjs` additionally checks DOM/IndexedDB behavior in a disposable browser profile (set `CHROMIUM` if needed).
@@ -60,7 +60,7 @@ The build runs syntax checks and Node standard library tests, validates manifest
 Publication requires separate explicit authorization and authenticated `gh`. Increment the numeric version beyond **all** previous GitHub version tags, including prereleases. Keep versions in `module.json`, `package.json` and the tagged download URL in sync. Test/build, review the commit on a release staging branch and push that commit without advancing `main`. From a clean staging checkout:
 
 ```sh
-bash tools/release.sh --publish 0.4.0
+bash tools/release.sh --publish 0.4.1
 ```
 
 The script rebuilds, checks every remote tag page, creates the exact checkout commit's tag and publishes a GitHub prerelease with both manifest and ZIP assets in `tcabanski/pf2e-chat-card-clarity`. Keep previous tags when renaming the repository. Verify both assets before advancing `main`. If publication fails, leave `main` unchanged and inspect the draft/release instead of overwriting a published version.

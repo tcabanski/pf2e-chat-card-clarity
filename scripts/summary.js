@@ -333,6 +333,41 @@ function simpleHeightening(source) {
   if (damage) return `+${damage[1]} damage`;
 }
 
+// Exact display fragments only; leave other wording and qualifications alone.
+function compactBullet(bullet, source, content) {
+  if (bullet === 'Shards: 1 per action spent Casting the Spell; max. 3 shards for 3 actions'
+    && /(?:^|[.!?] )For each (?:additional )?action you (?:use|spend) when Casting the Spell, increase the number of shards you shoot by (?:one|1), to a maximum of (?:three|3) shards for (?:three|3) actions\./i.test(sourceBody(source))
+    && content.sections.some(s => s.group === source.group && /^Heightened \(\+2\):?$/i.test(s.title)
+      && /^You (?:shoot|fire) one additional shard with each action you spend\.?$/i.test(sourceBody(s)))) {
+    return 'Shards: 1 per action (before heightening)';
+  }
+  if (/^(?:Counteract: Attempts to counteract magical light if globe overlaps its area or affects a creature affected by it|Counteract magical light: If areas overlap or this spell affects a creature in magical light)\.?$/i.test(bullet)) {
+    return 'Counteract magical light: If areas overlap or a creature is affected by both';
+  }
+  if (/^Size: Occupies space of a Gargantuan creature\.?$/i.test(bullet)) return 'Space: Gargantuan';
+  if (source.kind !== 'phase' || source.group === undefined) return bullet;
+
+  // Slots must denote the actual damage/area controls, not merely look like them.
+  const typed = (text, type) => ids(text).every(slot => content.tokens[Number(slot.slice(2, -2))]?.type === type);
+  const parts = bullet.split('; ');
+  const area = parts.at(-2) ?? '';
+  const save = /^(basic (?:Fort|Ref|Will)|(Fort|Ref|Will) save)\.?$/i.exec(parts.at(-1));
+  const damage = parts.at(-3) ?? '';
+  const damageRoll = /^Damage: \{\{\d+\}\}(?: \+ \{\{\d+\}\})?$/i.test(damage) && typed(damage, 'Damage');
+  const recipients = /^(?:[\p{L}]+ target )?(?:each|all|any) (?:of your )?(?:foes?|creatures?|enem(?:y|ies)) /iu;
+  const location = /^(?:(?:in|within) (?:a \{\{\d+\}\}(?: .+)?|a [\d,]+-ft\. line|area(?: .+)?|[\d,]+ ft\. (?:of|who can hear) [\p{L}’'-]+(?: [\p{L}’'-]+)*)|along either line)$/iu;
+  if (save && recipients.test(area) && location.test(area.replace(recipients, '')) && typed(area, 'Template')
+    && (damageRoll || parts.length === 2 && save[2])) {
+    return [...parts.slice(0, -2), `Area: ${area}`, `Save: ${save[2] ?? save[1]}`].join('; ');
+  }
+  const movement = /^(Each foe in a \{\{\d+\}\}) (pushed [\d,]+ ft\. away|pulled [\d,]+ ft\. toward center) unless successful at (Fort|Ref|Will) save\.?$/i.exec(bullet);
+  if (movement && typed(movement[1], 'Template')) return `Area: ${movement[1]}; Save: ${movement[3]}; Failure: ${movement[2][0].toUpperCase()}${movement[2].slice(1)}`;
+  if (/^Two [\d,]+-ft\. lines of electricity; one from each of (?:her|[\p{L}-]+[’']s) heads\.?$/iu.test(bullet)) return `Area: ${bullet}`;
+  if (/^[\p{L}]+ in a \{\{\d+\}\} centered on [\p{L}’'-]+(?: [\p{L}’'-]+)*; lasts \d+ (?:rounds?|minutes?|hours?|days?)\.?$/iu.test(bullet)
+    && typed(bullet, 'Template')) return `Area: ${bullet}`;
+  return bullet;
+}
+
 // Correct only the isolated, deterministic two-link construction.
 // Other linked blocking comparisons keep the full authored section.
 function correctComparisons(prose, bullets) {
@@ -406,7 +441,7 @@ export function showSummary(section, content, value) {
       } else parent.append(doc.createTextNode(part));
     }
   }
-  function appendBullets(parent, bullets) {
+  function appendBullets(parent, bullets, source) {
     const ul = doc.createElement('ul');
     let children;
     for (let bullet of bullets) {
@@ -419,7 +454,7 @@ export function showSummary(section, content, value) {
         }
       } else children = undefined;
       const li = doc.createElement('li');
-      bullet = bullet.replace(/^Effect: Effects? of (\{\{\d+\}\})(\.)?$/i, 'Effect: $1$2')
+      bullet = compactBullet(bullet, source, content).replace(/^Effect: Effects? of (\{\{\d+\}\})(\.)?$/i, 'Effect: $1$2')
         .replace(/^((?:Size: (?:Tiny|Small|Medium|Large|Huge|Gargantuan); )?)Speed (?=\d+(?: (?:ft|feet|foot)\b|[.;]|, |$))/i, '$1Speed: ')
         .replace(/^(Critical Success|Critical Failure|Success|Failure|Failed save)\s*(?::|[.—–-](?=\s|$))\s*/i,
           (_, degree) => `${/^Failed save$/i.test(degree) ? 'Failure' : degree.toLowerCase().replace(/\b\w/g, c => c.toUpperCase())}: `);
@@ -582,7 +617,7 @@ export function showSummary(section, content, value) {
       continue;
     }
     if (heading) parent.append(heading);
-    if (bullets.length) appendBullets(parent, bullets);
+    if (bullets.length) appendBullets(parent, bullets, source);
     const compact = clean([heading?.textContent ?? '', ...bullets.map(b => b.replace(/^> /, ''))].join(' '));
     if (compact.length < source.text.length || bullets.length > 1
       || compact !== source.text && bullets.some(b => /^(?:> )?[\p{L}][\p{L} ]{0,24}: /u.test(b))) safeBenefit = true;

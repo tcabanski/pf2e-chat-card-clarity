@@ -74,6 +74,8 @@ export function onDesignationChange() {
   session.abort();
   session = new AbortController();
   recent.clear();
+  failedHashes.clear();
+  refreshActions(true);
   liveNotices.clear();
   clearSummaries();
   rendered.clear();
@@ -120,13 +122,16 @@ export class RequestQueue {
   #jobs = new Map();
   #waiting = [];
   #active = 0;
-  constructor(limit) { this.limit = limit; }
+  constructor(limit, onChange = () => {}) { this.limit = limit; this.onChange = onChange; }
   get busy() { return this.#jobs.size > 0; }
+  has(hash) { return this.#jobs.has(hash); }
   run(hash, task) {
     if (this.#jobs.has(hash)) return this.#jobs.get(hash);
     const job = new Promise((resolve, reject) => this.#waiting.push({ task, resolve, reject }));
     this.#jobs.set(hash, job);
-    job.then(() => this.#jobs.delete(hash), () => this.#jobs.delete(hash));
+    const done = () => { this.#jobs.delete(hash); this.onChange(); };
+    job.then(done, done);
+    this.onChange();
     this.#drain();
     return job;
   }
@@ -141,7 +146,7 @@ export class RequestQueue {
     }
   }
 }
-const queue = new RequestQueue(concurrency);
+const queue = new RequestQueue(concurrency, refreshActions);
 let bulk = false;
 let forceBulk = false;
 let forceRun;
@@ -153,7 +158,8 @@ async function maintain(task) {
   requireGM();
   if (bulk || queue.busy || maintenance || manual) throw new Error('Wait for active requests or cancel processing, then try again.');
   maintenance = true;
-  try { return await task(); } finally { maintenance = false; }
+  refreshActions();
+  try { return await task(); } finally { maintenance = false; refreshActions(); }
 }
 export const clearCache = () => maintain(async () => { await cache.clear(); forceRun = undefined; });
 export const saveImport = data => maintain(() => cache.importData(data));
@@ -191,15 +197,21 @@ function obtain(content, config, { force = false, signal, liveCheck, contentChec
     }
     let summary;
     try {
-      summary = await requestSummary(content, await check(), signal);
+      try {
+        summary = await requestSummary(content, await check(), signal);
+      } catch (error) {
+        if (!liveCheck || setting('retryOnce') === false || signal.aborted || !(error instanceof ProviderError) || !error.retryable || error.retryAfter > 2000) throw error;
+        await backoff(Math.max(250, error.retryAfter), signal);
+        const current = await check();
+        if (setting('retryOnce') === false) throw error;
+        summary = await requestSummary(content, current, signal, 2, error.category === 'placeholders');
+      }
     } catch (error) {
-      if (!liveCheck || setting('retryOnce') === false || signal.aborted || !(error instanceof ProviderError) || !error.retryable || error.retryAfter > 2000) throw error;
-      await backoff(Math.max(250, error.retryAfter), signal);
-      const current = await check();
-      if (setting('retryOnce') === false) throw error;
-      summary = await requestSummary(content, current, signal, 2, error.category === 'placeholders');
+      if (!signal.aborted && isDesignatedGM() && providerFailed(error)) failedHashes.add(content.hash);
+      throw error;
     }
     await check();
+    failedHashes.delete(content.hash);
     active();
     requireGM();
     await cache.put(content.hash, content.sections, summary).catch(() => { throw new ProviderError('cache'); });
@@ -216,6 +228,7 @@ export async function processCompendium({ force = false, signal, onProgress = ()
   signal = AbortSignal.any([session.signal, stop.signal, ...(signal ? [signal] : [])]);
   bulk = true;
   forceBulk = force;
+  refreshActions();
   try {
     const pack = game.packs.get('pf2e.spells-srd');
     if (!pack) throw new Error('The PF2e spells compendium is unavailable.');
@@ -277,7 +290,7 @@ export async function processCompendium({ force = false, signal, onProgress = ()
     await Promise.all(Array.from({ length: concurrency() }, worker));
     if (force && !progress.failed && !progress.pending) forceRun = undefined;
     return { ...progress };
-  } finally { bulk = false; forceBulk = false; }
+  } finally { bulk = false; forceBulk = false; refreshActions(); }
 }
 
 const CARD = '.pf2e.chat-card.item-card[data-cast-rank] > section.card-content';
@@ -286,6 +299,55 @@ const rendered = new Map();
 const generation = new WeakMap();
 const painted = new WeakMap();
 const buttons = new WeakMap();
+// Include detached cards awaiting Foundry insertion without retaining chat DOM.
+const actions = new Set();
+// Retry labels are session-local; persist only if retry history across reloads is needed.
+const failedHashes = new Set();
+function blockedAction(hash) {
+  if (hash && manual?.hash === hash && manual.signal === session.signal) return ['Reprocessing spell…', 'This spell is already being reprocessed. Please wait.'];
+  if (hash && queue.has(hash)) return ['Summarizing spell…', 'This spell is already being summarized. Please wait.'];
+  if (bulk) return ['Waiting for compendium processing…', 'Please wait for compendium processing to finish.'];
+  if (maintenance) return ['Waiting for saved summaries to update…', 'Please wait for the saved summaries to finish updating.'];
+  if (manual || queue.busy) return ['Waiting for another spell…', 'Please wait for the other spell to finish.'];
+  if (confirming) return ['Waiting for confirmation…', 'Please finish the open confirmation first.'];
+  return null;
+}
+function updateAction(state) {
+  const { button, hash, pending, section } = state;
+  const label = failedHashes.has(hash) ? 'Retry summary' : 'Reprocess spell';
+  const blocked = blockedAction(hash);
+  const text = confirming?.section === section && blocked?.[0] === 'Waiting for confirmation…'
+    ? label : blocked?.[0] ?? (pending ? 'Checking spell…' : label);
+  button.disabled = Boolean(blocked || pending);
+  if (button.textContent !== text) button.textContent = text;
+}
+function refreshActions(reset = false) {
+  for (const ref of actions) {
+    const state = ref.deref();
+    if (!state?.button.parentElement) { actions.delete(ref); continue; }
+    if (!isDesignatedGM()) { state.button.remove(); actions.delete(ref); continue; }
+    if (reset) {
+      state.hash = undefined;
+      state.pending = false;
+      const { id } = state;
+      const signal = session.signal, token = generation.get(state.section);
+      const message = game.messages?.get(id);
+      if (visibleSpell(message)) {
+        const source = message.item.system?.description?.value;
+        contentFor(message.item).then(content => {
+          const current = ref.deref(), latest = game.messages?.get(id);
+          if (!content || signal.aborted || !current?.button.parentElement || generation.get(current.section) !== token
+            || buttons.get(current.section) !== current || !paintable(current.section) || !visibleSpell(latest)
+            || latest.item.system?.description?.value !== source) return;
+          current.hash = content.hash;
+          updateAction(current);
+        }).catch(() => { /* Leave the hash unset. */ });
+      }
+    }
+    updateAction(state);
+  }
+}
+const providerFailed = error => error instanceof ProviderError && !['cancelled', 'changed', 'config', 'cache', 'render'].includes(error.category);
 const LIVE_MS = 120_000;
 let started = Infinity;
 const liveNotices = new Map();
@@ -305,6 +367,7 @@ export function startLiveClock() { started = Date.now(); }
 function prune(now) {
   for (const [id, record] of recent) if (record.expires < now) recent.delete(id);
   for (const [id, record] of rendered) if (record.expires < now) rendered.delete(id);
+  for (const ref of actions) if (!ref.deref()?.button.parentElement) actions.delete(ref);
 }
 export function isNewMessage(message, now, readyAt) {
   const stamp = message.timestamp;
@@ -331,15 +394,19 @@ function paint(section, content, summary) {
 }
 function reprocessButton(message, root, section) {
   const existing = buttons.get(section);
-  if (existing?.button.parentElement && existing.id === message.id) return;
+  if (existing?.button.parentElement && existing.id === message.id) return existing;
   existing?.button.remove();
   const button = section.ownerDocument.createElement('button');
   button.type = 'button';
   button.className = 'psh-reprocess';
-  button.textContent = 'Reprocess spell';
+  button.setAttribute('aria-live', 'polite');
+  button.setAttribute('aria-atomic', 'true');
+  const state = { button, section, id: message.id, pending: true };
+  buttons.set(section, state);
+  actions.add(new WeakRef(state));
+  updateAction(state);
   const card = section.parentElement;
   card.insertBefore(button, card.querySelector(':scope > :is(footer, .card-footer)'));
-  buttons.set(section, { button, id: message.id });
   button.addEventListener('click', async event => {
     event.preventDefault();
     event.stopPropagation();
@@ -353,14 +420,16 @@ function reprocessButton(message, root, section) {
       && (!root.dataset.messageId || root.dataset.messageId === id) && root.querySelector(CARD) === section
       && buttons.get(section)?.button === button && button.isConnected && connectedCard(section);
     if (!valid()) return;
-    if (bulk || maintenance || queue.busy || manual || confirming) {
-      globalThis.ui?.notifications?.warn('PF2e Chat Card Clarity — Wait for active cache operations, then try again.');
+    const blocked = blockedAction(state.hash);
+    if (blocked) {
+      globalThis.ui?.notifications?.warn(`PF2e Chat Card Clarity — ${blocked[1]}`);
+      updateAction(state);
       return;
     }
     const diagnosticItem = { name: currentMessage().item.name };
-    confirming = true;
-    button.disabled = true;
-    button.textContent = 'Reprocessing…';
+    const operation = { section, hash: state.hash, signal };
+    confirming = operation;
+    refreshActions();
     let config = contentConfig(), content, previous, showingOriginal, changed = false, locked = false, stage = 'provider-config-failure';
     const feedback = (text, warning = false) => {
       if (isDesignatedGM() && game.user?.id === user && game.world?.id === world) globalThis.ui?.notifications?.[warning ? 'warn' : 'info']?.(`PF2e Chat Card Clarity — ${text}`);
@@ -375,6 +444,8 @@ function reprocessButton(message, root, section) {
       content = await contentFor(currentMessage()?.item, config);
       if (!content) throw new ProviderError('render');
       await check();
+      state.hash = content.hash;
+      updateAction(state);
       if (!await foundry.applications.api.DialogV2.confirm({
         window: { title: 'Reprocess spell?' },
         content: '<p>Send this spell description to the configured AI provider again? This may cost money and replace its cached summary.</p>',
@@ -383,11 +454,14 @@ function reprocessButton(message, root, section) {
       })) return;
       await check();
       if (bulk || maintenance || queue.busy || manual) {
-        feedback('Wait for active cache operations, then try again.', true);
+        feedback(blockedAction(content.hash)[1], true);
         return;
       }
-      manual = section;
+      operation.hash = content.hash;
+      manual = operation;
       locked = true;
+      state.pending = false;
+      refreshActions();
       generation.set(section, {}); // Invalidate any outstanding cache-only render.
       const live = recent.get(message.id);
       if (live) { live.attempted = true; live.request = undefined; }
@@ -397,6 +471,7 @@ function reprocessButton(message, root, section) {
       stage = 'provider-failure';
       const summary = await requestSummary(content, requestConfig(config), signal);
       await check();
+      failedHashes.delete(content.hash);
       stage = 'render-failure';
       changed = true;
       const status = paint(section, content, summary);
@@ -418,17 +493,19 @@ function reprocessButton(message, root, section) {
           } catch { /* Original rules remain. */ }
         }
       }
+      if (stage === 'provider-failure' && providerFailed(error) && !signal.aborted && valid()) failedHashes.add(content.hash);
       const status = error instanceof ProviderError ? failureStatus(error) : stage;
       outcome(diagnosticItem, config, 'refresh', status);
       feedback(status === 'stale' ? 'Spell or settings changed. Try again.' : `Could not refresh spell. ${safeReason(error, stage === 'cache-failure' ? 'cache' : stage === 'render-failure' ? 'render' : 'config')} Previous rules retained.`, true);
     } finally {
       if (locked) manual = false;
       confirming = false;
-      button.disabled = false;
-      button.textContent = 'Reprocess spell';
+      refreshActions();
+      updateAction(state);
       if (valid()) button.focus();
     }
   });
+  return state;
 }
 async function waitForConnection(card) {
   // ponytail: poll briefly for Foundry's batched insertion; later renders can use cache.
@@ -454,11 +531,15 @@ export function onCreateMessage(message) {
 export function onRenderMessage(message, root) {
   const section = root.querySelector(CARD);
   if (!visibleSpell(message) || !paintable(section)) {
-    if (section) { buttons.get(section)?.button.remove(); clearSummary(section); }
+    if (section) { buttons.get(section)?.button.remove(); generation.delete(section); clearSummary(section); }
+    if (!isDesignatedGM()) refreshActions();
     return;
   }
-  reprocessButton(message, root, section);
-  if (manual === section) return;
+  const state = reprocessButton(message, root, section);
+  if (manual?.section === section) return;
+  state.pending = true;
+  state.hash = undefined;
+  updateAction(state);
   const now = Date.now();
   prune(now);
   // Weak references cover render-before-create without retaining old chat HTML.
@@ -488,6 +569,8 @@ export function onRenderMessage(message, root) {
       return;
     }
     if (!content || !valid()) { finish(content ? 'stale' : 'render-failure'); return; }
+    state.hash = content.hash;
+    updateAction(state);
     const eligibleLive = async () => live && recent.get(message.id) === live && live.expires >= Date.now()
       && (await live.content)?.hash === content.hash && valid() && paintable(section)
       && (await contentFor(currentMessage()?.item))?.hash === content.hash && valid();
@@ -554,5 +637,10 @@ export function onRenderMessage(message, root) {
     } else finish('original');
   })().catch(() => {
     finish('render-failure'); // Chat remains usable; never log the swallowed exception.
+  }).finally(() => {
+    if (generation.get(section) !== token || signal.aborted) return;
+    state.pending = false;
+    if (!isDesignatedGM()) state.button.remove();
+    else updateAction(state);
   });
 }
