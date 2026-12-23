@@ -29,7 +29,7 @@ try {
 
   const names = ['Aster, the Bright', 'Bramble', 'Cinder, Night’s End', 'Dusk', 'Ember', 'Fern', 'Grove'];
   const movement = 'Gargantuan; Speed 100 feet, climb 50 feet, fly 80 feet, swim 40 feet;';
-  const rawChoices = '<p>Choose one of the following forms.</p><p>All forms last 1 round.</p><ul>' + names.map((name, i) => `<li><p><strong>${name}</strong> ${i === 6 ? movement : 'Speed 20 feet;'} <strong>Arrive</strong> (cold) <em>Pulse.</em> @Damage[${i + 1}d6[cold]]; <strong>Depart</strong> @Template[burst|distance:10]{Area} affects only foes.</p></li>`).join('') + '</ul><p>Do not repeat a form.</p>';
+  const rawChoices = '<p>Choose one of the following forms.</p><p>All forms last 1 round.</p><ul>' + names.map((name, i) => `<li><p><strong>${name}</strong> ${i === 6 ? movement : 'Speed 20 feet;'} <strong>Arrive</strong> (cold) <em>Pulse.</em> @Damage[${i + 1}d6[cold]]; <strong>Depart</strong> (cold, water) @Template[burst|distance:10]{Area} affects only foes.</p></li>`).join('') + '</ul><p>Do not repeat a form.</p>';
   // The choice cue is in the introductory paragraph, before the common duration paragraph.
   const choiceContent = await spellContent(item(rawChoices));
   const sections = choiceContent.sections;
@@ -50,10 +50,16 @@ try {
   let clicks = 0;
   controls[0].addEventListener('click', () => clicks++);
   const short = structuredClone(valid);
+  short.sections[3].bullets = ['Trait: COLD', '(Cold) Damage: {{0}}', '> Only foes.'];
+  short.sections[4].bullets = ['Traits: COLD, WATER', '> Area: {{1}} affects only foes.', 'Trait: fire'];
   short.sections[sections.findLast(s => s.kind === 'choice').id].bullets = ['Speed: 100 ft.']; // UI preserves authored choice mechanics even when model omits modes.
   showSummary(root, choiceContent, short);
   const details = [...root.querySelectorAll('details')];
   assert(details.length === 7 && details.every(d => !d.open && !d.querySelector('details')), 'flat, initially closed option disclosures');
+  assert([...details[0].querySelectorAll('h4')].map(n => n.textContent).join('|') === 'Arrive (cold)|Depart (cold, water)', 'phase traits in headings once');
+  assert(details[0].querySelector('.psh-summary-option-hint').textContent.includes('cold / water'), 'collapsed trait hints retained');
+  assert(!/Trait[s]?: COLD|\(Cold\) Damage/.test(details[0].textContent) && details[0].textContent.includes('Trait: fire'), 'only redundant traits removed');
+  assert(details[0].querySelector('ul ul li').textContent === 'Only foes.' && details[0].textContent.includes('Area: Area affects only foes.'), 'phase mechanics and nested bullets retained');
   assert(details.at(-1).querySelector('p').textContent === 'Gargantuan; Speed 100 ft., climb 50 ft., fly 80 ft., swim 40 ft.', 'verbatim compact size and all four movement modes');
   assert(controls.every(node => root.querySelector('.psh-summary').contains(node)), 'all native controls moved, not cloned');
   const toggle = root.querySelector('.psh-summary-toggle');
@@ -69,7 +75,9 @@ try {
   assert(document.activeElement === toggle, 'original toggle keeps focus');
   controls[0].click(); toggle.click();
   assert(details[1].open && !details[0].open, 'selection survives original toggle');
+  root.style.maxWidth = '280px';
   bulk.click();
+  assert(root.scrollWidth <= root.clientWidth && details.every(d => d.scrollWidth <= d.clientWidth), 'expanded choices and controls fit 280px');
   assert(details.every(d => d.open) && bulk.textContent === 'Collapse all', 'expand all');
   const second = document.createElement('section');
   document.body.append(second);
@@ -124,9 +132,97 @@ try {
   assert(!root.querySelector('.psh-summary'), 'fallback no summary');
   root.innerHTML = markup.replace('data-pf2-check="reflex"', 'data-pf2-check="will"');
   throws(() => showSummary(root, phase, phaseOutput), 'mismatched native control must fall back');
+  const authored = await spellContent(item('<p>Use <a data-uuid="Compendium.synthetic.Item.One">Link</a> to end the effect.</p>'));
+  root.innerHTML = '<p>Use <a data-uuid="Compendium.synthetic.Item.Two">Link</a> to end the effect.</p>';
+  throws(() => showSummary(root, authored, output(authored)), 'changed authored link identity fails closed');
   const opaque = await spellContent(item('<p>@Damage[1d6[fire]] @Damage[2d6[cold]]</p>'));
   root.innerHTML = '<p><a class="inline-damage">Damage</a> <a class="inline-damage">Damage</a></p>';
   throws(() => showSummary(root, opaque, output(opaque)), 'indistinguishable adjacent controls fall back');
+  // Narrow chat: source-led outcomes, no descriptive filler, native links.
+  const saveRaw = '<p>You warp time around the target, slowing its actions.</p><p><strong>Critical Success</strong> The target is unaffected.</p><p><strong>Success</strong> The target is @UUID[Compendium.synthetic.conditions.Item.Slowed]{slowed 1} for 1 round.</p><p><strong>Failure</strong> The target is @UUID[Compendium.synthetic.conditions.Item.Slowed]{slowed 1} for 1 minute.</p><p><strong>Critical Failure</strong> The target is @UUID[Compendium.synthetic.conditions.Item.Slowed]{slowed 2} for 1 minute.</p><p><strong>Heightened (6th)</strong> You can target up to 10 creatures.</p>';
+  const save = await spellContent(item(saveRaw));
+  root.style.maxWidth = '280px';
+  root.innerHTML = saveRaw.replace(/@UUID\[([^\]]+)\]\{([^}]+)\}/g, '<a class="content-link" data-uuid="$1">$2</a>');
+  const saveLinks = [...root.querySelectorAll('a')];
+  const saveOutput = output(save);
+  // Even a model echo must not repeat the descriptive introduction.
+  saveOutput.sections[1].bullets = ['No effect.'];
+  showSummary(root, save, saveOutput);
+  assert([...root.querySelectorAll('table th')].map(n => n.textContent).join('|') === 'Save|Effect|Critical Success|Success|Failure|Critical Failure', 'semantic degree table');
+  assert([...root.querySelectorAll('thead th')].every(n => n.scope === 'col') && [...root.querySelectorAll('tbody th')].every(n => n.scope === 'row'), 'accessible row and column headers');
+  assert([...root.querySelectorAll('td')].map(n => n.textContent).join('|') === 'Unaffected|slowed 1 — 1 round|slowed 1 — 1 minute|slowed 2 — 1 minute', 'source-led outcomes');
+  assert(root.querySelector('.psh-summary').textContent.endsWith('Heightened (6th): Up to 10 creatures') && !root.querySelector('.psh-summary').textContent.includes('warp time'), 'compact heightening and no intro');
+  assert(saveLinks.every(n => root.querySelector('table').contains(n)) && root.scrollWidth <= root.clientWidth, 'native links fit narrow table');
+  clearSummary(root);
+  saveOutput.sections[0].bullets = [];
+  validateSummary(saveOutput, save.sections);
+  showSummary(root, save, saveOutput);
+  assert(root.querySelector('table') && !root.querySelector('.psh-summary').textContent.includes('warp time'), 'empty descriptive intro renders');
+  clearSummary(root);
+  const mechanics = await spellContent(item('<p>Move 20 feet.</p><p>You warp time.</p>'));
+  for (const id of [0, 1]) {
+    const omitted = output(mechanics);
+    omitted.sections[id].bullets = [];
+    throws(() => validateSummary(omitted, mechanics.sections), 'only the first purely descriptive section may be omitted');
+  }
+  const complexRaw = '<p><strong>Arrive</strong> Move 10 feet.</p><p><strong>Depart</strong> Move 5 feet.</p><p><strong>Critical Success</strong> Unaffected.</p><p><strong>Failure</strong> The target is prone unless it can fly.</p><p><strong>Heightened (+1)</strong> Add 1d12 damage.</p>';
+  const complex = await spellContent(item(complexRaw));
+  root.innerHTML = complexRaw;
+  const complexOutput = output(complex);
+  complexOutput.sections[3].bullets = ['Prone.'];
+  showSummary(root, complex, complexOutput);
+  assert(root.querySelector('.psh-summary').textContent.includes('The target is prone unless it can fly.') && !root.querySelector('table'), 'complex outcome remains source wording');
+  assert(root.querySelector('.psh-summary').textContent.includes('Heightened (+1): +1d12 damage'), 'source-led damage heightening');
+  clearSummary(root);
+  const linked = await spellContent(item('<p>This effect can be stopped by @UUID[Compendium.synthetic.Item.Force Barrage]{Force Barrage} or @UUID[Compendium.synthetic.Item.Shield]{Shield}.</p>'));
+  root.innerHTML = '<p>This effect can be stopped by <a data-uuid="Compendium.synthetic.Item.Force Barrage">Force Barrage</a> or <a data-uuid="Compendium.synthetic.Item.Shield">Shield</a>.</p>';
+  const links = [...root.querySelectorAll('a')];
+  let linkClicks = 0;
+  links[1].onclick = () => linkClicks++;
+  showSummary(root, linked, { sections: [{ id: 0, bullets: ['Blocked by {{1}} like {{0}}'] }] });
+  const reversed = () => [...root.querySelectorAll('a')].every((n, i) => n === links[1-i]);
+  assert(reversed(), 'summary uses control IDs, never positions');
+  links[1].click();
+  root.querySelector('button').click();
+  assert([...root.querySelectorAll('a')].every((n,i) => n === links[i]), 'original link order');
+  root.querySelector('button').click();
+  assert(reversed(), 'second summary order');
+  links[1].click();
+  assert(linkClicks === 2, 'listeners preserved');
+  clearSummary(root);
+  const compareRaw = '<p>Like the shards from @UUID[Compendium.synthetic.Item.Force Barrage]{Force Barrage}, this can be blocked by @UUID[Compendium.synthetic.Item.Shield]{Shield}.</p><p>Only the caster can decide at any time to end the effect immediately.</p>';
+  const compare = await spellContent(item(compareRaw));
+  root.innerHTML = compareRaw.replace(/@UUID\[([^\]]+)\]\{([^}]+)\}/g, '<a data-uuid="$1">$2</a>');
+  const compareLinks = [...root.querySelectorAll('a')];
+  showSummary(root, compare, { sections: [{ id: 0, bullets: ['Blocked by {{0}} like {{1}}'] }, { id: 1, bullets: ['Caster only: End effect anytime.'] }] });
+  assert(root.querySelector('.psh-summary')?.textContent.includes('Can be blocked by Shield, like the shards from Force Barrage.'), 'short source comparison protects link roles');
+  assert([...root.querySelectorAll('a')][0] === compareLinks[1], 'source comparison uses reversed live links');
+  clearSummary(root);
+  const embeddedRaw = '<p><strong>Arrive</strong> Deal 3d6 fire damage. Like the sparks from a @UUID[Compendium.synthetic.Item.Flash]{Flash}, this can be blocked by the @UUID[Compendium.synthetic.Item.Ward]{Ward} spell. The flames last 2 rounds.</p><p><strong>Depart</strong> Move 10 feet.</p>';
+  const embedded = await spellContent(item(embeddedRaw));
+  root.innerHTML = embeddedRaw.replace(/@UUID\[([^\]]+)\]\{([^}]+)\}/g, '<a data-uuid="$1">$2</a>');
+  const embeddedLinks = [...root.querySelectorAll('a')];
+  for (const rule of ['Block: Like sparks from {{0}}, can be blocked by {{1}}', 'Exception: Damage can be blocked by {{0}} as with the sparks from {{1}}', 'Blocked by {{1}} like {{0}}']) {
+    const model = output(embedded);
+    model.sections[0].bullets = ['Damage: 3d6 fire.', rule, 'Duration: 2 rounds.'];
+    showSummary(root, embedded, model);
+    assert([...root.querySelectorAll('.psh-summary li')].map(n => n.textContent).slice(0, 3).join('|') === 'Damage: 3d6 fire.|Can be blocked by Ward, like the sparks from Flash.|Duration: 2 rounds.', 'embedded comparison and surrounding rules preserved');
+    assert(root.querySelector('a') === embeddedLinks[1], 'embedded link roles from source');
+    clearSummary(root);
+  }
+  const combined = output(embedded);
+  combined.sections[0].bullets = ['Damage: 3d6 fire.', 'Blocked by {{0}} like {{1}}; lasts 2 rounds.'];
+  showSummary(root, embedded, combined);
+  assert(!root.querySelector('.psh-summary') && root.querySelector('a') === embeddedLinks[0], 'combined comparison falls back without dropping duration');
+  root.innerHTML = '<p>Only allies can pass.</p>';
+  const concise = await spellContent(item(root.innerHTML));
+  const before = root.innerHTML;
+  showSummary(root, concise, { original: true });
+  assert(root.innerHTML === before, 'explicit original has no toggle');
+  showSummary(root, concise, output(concise));
+  assert(root.innerHTML === before, 'echo remains original without toggle');
+  showSummary(root, concise, { sections: [{ id: 0, bullets: ['Only allies pass.'] }] });
+  assert(root.innerHTML === before, 'near-original remains original');
   result.textContent = 'PASS';
 } catch (error) {
   result.textContent = `FAIL: ${error.stack}`;

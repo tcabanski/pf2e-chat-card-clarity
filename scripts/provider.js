@@ -28,7 +28,7 @@ export class ProviderError extends Error {
     if (category === 'placeholders' && counts) {
       const values = ['missing', 'duplicate', 'unexpected'].map(key => counts[key]);
       if (values.every(value => Number.isSafeInteger(value) && value >= 0)) {
-        detail = values.some(Boolean) ? ` (${values[0]} missing, ${values[1]} duplicate, ${values[2]} unexpected).` : ' Placeholders reordered.';
+        detail = values.some(Boolean) ? ` (${values[0]} missing, ${values[1]} duplicate, ${values[2]} unexpected).` : ' Placeholders in wrong section.';
       }
     }
     super(`${status ? `HTTP ${status}: ` : ''}${reasons[category]}${detail}`);
@@ -122,7 +122,38 @@ function httpError(response) {
   return new ProviderError(status === 408 ? 'timeout' : status === 429 ? 'rate' : status >= 500 ? 'server' : 'http', status, Math.max(0, delay || 0));
 }
 
-export async function requestSummary(content, config, signal, attempt = 1) {
+// Only semantic display labels cross the provider boundary; raw matching and
+// cache IDs remain internal. Brackets/braces are reserved in model output.
+function transport(content) {
+  const slug = value => String(value ?? '').replace(/\b[a-zA-Z0-9]{16}\b/g, '').toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 64);
+  const context = content.context.map((entry, i) => {
+    const source = content.tokens?.[i];
+    const isCondition = /(?:^|\.)condition(?:s|items)(?:-srd)?\./i.test(source?.type === 'UUID' ? source.value : source?.node?.getAttribute('data-uuid') ?? '');
+    const type = isCondition ? 'CONDITION' : /^(?:UUID|a)$/i.test(entry.type) ? 'LINK' : slug(entry.type) || 'CONTROL';
+    const label = slug(entry.label) || (['UUID', 'Check', 'Damage', 'Template', 'Roll', 'Action glyph'].includes(entry.type) ? slug(entry.value) : '') || type;
+    return { ...entry, id: `[${type}_${i}_${label}]` };
+  });
+  const map = new Map(context.map((entry, i) => [entry.id, `{{${i}}}`]));
+  const encode = text => text.replace(/\{\{(\d+)\}\}/g, (_, i) => context[Number(i)].id);
+  const sections = content.sections.map(section => ({ ...section, text: encode(section.text) }));
+  return { sections, context, map };
+}
+
+function decodeSummary(value, map, sections) {
+  if (Array.isArray(value?.sections)) for (const section of value.sections) {
+    if (!Array.isArray(section?.bullets)) continue;
+    section.bullets = section.bullets.map(bullet => {
+      if (typeof bullet !== 'string') return bullet;
+      if (/@[\w-]+\[|\]\(/.test(bullet)) throw new SummaryPlaceholderError(0, 0, 1);
+      const leftover = bullet.replace(/\[[^\[\]]*\]/g, token => map.has(token) ? '' : token);
+      if (/[\[\]{}]|\b[A-Z][A-Z_]*_\d+_[A-Z0-9_]+\b/i.test(leftover)) throw new SummaryPlaceholderError(0, 0, 1);
+      return bullet.replace(/\[[^\[\]]*\]/g, token => map.get(token));
+    });
+  }
+  return validateSummary(value, sections);
+}
+
+export async function requestSummary(content, config, signal, attempt = 1, correctPlaceholders = false) {
   const started = performance.now();
   let status, failure;
   const timeout = AbortSignal.timeout(Math.round(timeoutSeconds(config?.requestTimeout) * 1000));
@@ -133,12 +164,14 @@ export async function requestSummary(content, config, signal, attempt = 1) {
     try { validated = validateProviderConfig(config); } catch { throw new ProviderError('config'); }
     const { url, model, key, summaryPrompt } = validated;
     if (!Array.isArray(content?.sections) || !content.sections.length) throw new ProviderError('structure');
+    const { sections, context, map } = transport(content);
+    const correction = correctPlaceholders ? '\n\nCorrect placeholder mistakes. Return every expected token exactly once in its source section (none where empty): ' + JSON.stringify(content.sections.map(({ id, text }) => ({ id, tokens: [...text.matchAll(/\{\{(\d+)\}\}/g)].map(match => context[Number(match[1])].id) }))) : '';
     const response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
       body: JSON.stringify({
         model,
-        messages: [{ role: 'system', content: effectiveSummaryPrompt(summaryPrompt) }, { role: 'user', content: JSON.stringify({ sections: content.sections, context: content.context }) }],
+        messages: [{ role: 'system', content: effectiveSummaryPrompt(summaryPrompt) + correction }, { role: 'user', content: JSON.stringify({ sections, context }) }],
         max_tokens: 8192,
         stream: false,
       }),
@@ -162,7 +195,7 @@ export async function requestSummary(content, config, signal, attempt = 1) {
     if (typeof choice.message?.content !== 'string' || !choice.message.content.trim()) throw new ProviderError('incomplete');
     const value = parseJSON(choice.message.content);
     try {
-      return validateSummary(value, content.sections);
+      return decodeSummary(value, map, content.sections);
     } catch (error) {
       if (error instanceof SummaryPlaceholderError) throw new ProviderError('placeholders', undefined, 0, error.counts);
       throw new ProviderError('structure');

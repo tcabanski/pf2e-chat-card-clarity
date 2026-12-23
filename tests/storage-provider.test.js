@@ -8,8 +8,9 @@ const sections = [
   { id: 0, kind: 'common', title: '', text: 'Use {{0}}.' },
   { id: 1, kind: 'outcome', title: 'Failure', text: 'Use {{1}}.' },
 ];
-const content = { sections, context: {}, tokens: ['private-token'], hash: 'private-hash', text: 'private-source' };
+const content = { sections, context: [{ id: '{{0}}', type: 'UUID', label: 'Force Barrage' }, { id: '{{1}}', type: 'UUID', label: 'Shield' }], tokens: ['private-token'], hash: 'private-hash', text: 'private-source' };
 const value = { sections: [{ id: 0, bullets: ['Use {{0}}.'] }, { id: 1, bullets: ['Use {{1}}.'] }] };
+const wire = { sections: [{ id: 0, bullets: ['Use [LINK_0_FORCE_BARRAGE].'] }, { id: 1, bullets: ['Use [LINK_1_SHIELD].'] }] };
 const swapped = { sections: [{ id: 0, bullets: ['Both {{0}} {{1}}.'] }, { id: 1, bullets: ['Failure.'] }] };
 const hash = n => `s3:${n.toString(16).padStart(16, '0')}`;
 const config = { url: 'https://example.invalid/v1/chat/completions', model: 'synthetic', key: 'synthetic-secret', summaryPrompt: 'Use short bullets.' };
@@ -104,7 +105,7 @@ test('provider config accepts only safe endpoints and does not expose invalid va
 });
 
 test('provider sends only safe sections and context with effective prompt, validates section boundaries', async t => {
-  let result = value;
+  let result = wire;
   const fetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.equal(url, config.url);
     assert.equal(options.method, 'POST');
@@ -114,14 +115,51 @@ test('provider sends only safe sections and context with effective prompt, valid
     assert.ok(options.signal instanceof AbortSignal);
     const body = JSON.parse(options.body);
     assert.equal(body.model, config.model);
-    assert.deepEqual(body.messages, [{ role: 'system', content: effectiveSummaryPrompt(config.summaryPrompt) }, { role: 'user', content: JSON.stringify({ sections, context: content.context }) }]);
+    assert.deepEqual(body.messages, [{ role: 'system', content: effectiveSummaryPrompt(config.summaryPrompt) }, { role: 'user', content: JSON.stringify({ sections: sections.map((s, i) => ({ ...s, text: wire.sections[i].bullets[0] })), context: content.context.map((c, i) => ({ ...c, id: i === 0 ? '[LINK_0_FORCE_BARRAGE]' : '[LINK_1_SHIELD]' })) }) }]);
     assert.equal(body.max_tokens, 8192);
     return response(JSON.stringify(result));
   });
   assert.deepEqual(await requestSummary(content, config), value);
-  result = swapped;
-  await assert.rejects(requestSummary(content, config), error => error.category === 'placeholders');
-  assert.equal(fetch.mock.callCount(), 2);
+  for (const token of ['[LINK_1_SHIELD]', '[LINK_0_SHIELD]', '{{0}}', '[LINK_0_FORCE_BARRAGE', 'LINK_0_FORCE_BARRAGE', '[LINK_9_INVENTED]', '[LINK_0_FORCE_BARRAGE](url)', '@UUID[LINK_0_FORCE_BARRAGE]', '[LINK_0_FORCE_BARRAGE] [LINK_0_FORCE_BARRAGE]', '']) {
+    result = { sections: [{ id: 0, bullets: [`Use ${token}.`] }, wire.sections[1]] };
+    await assert.rejects(requestSummary(content, config), error => error.category === 'placeholders');
+  }
+  assert.equal(fetch.mock.callCount(), 11);
+});
+
+test('semantic transport reverses only within a section and keeps source IDs private', async t => {
+  const raw = { sections: [{ id: 0, kind: 'common', title: '', text: 'Like {{0}}, blocked by {{1}}. {{2}}.' }],
+    context: [...content.context, { id: '{{2}}', type: 'UUID', label: 'Slowed 1' }],
+    tokens: [{ type: 'UUID', value: 'Compendium.synthetic.Item.Force Barrage' }, { type: 'UUID', value: 'Compendium.synthetic.Item.Shield' }, { type: 'UUID', value: 'Compendium.synthetic.conditionitems.Item.abcdefghijklmnop' }] };
+  t.mock.method(globalThis, 'fetch', async (_, options) => {
+    const { messages } = JSON.parse(options.body);
+    const data = JSON.parse(messages[1].content);
+    assert.deepEqual(data.context.map(c => c.id), ['[LINK_0_FORCE_BARRAGE]', '[LINK_1_SHIELD]', '[CONDITION_2_SLOWED_1]']);
+    assert.doesNotMatch(JSON.stringify(data), /\{\{|abcdefghijklmnop|Compendium/);
+    return response(JSON.stringify({ sections: [{ id: 0, bullets: ['Blocked by [LINK_1_SHIELD] like [LINK_0_FORCE_BARRAGE]. [CONDITION_2_SLOWED_1].'] }] }));
+  });
+  assert.deepEqual(await requestSummary(raw, config), { sections: [{ id: 0, bullets: ['Blocked by {{1}} like {{0}}. {{2}}.'] }] });
+});
+
+test('29 missing semantic tokens report counts only and permit one corrected result', async t => {
+  const context = Array.from({ length: 29 }, (_, i) => ({ id: `{{${i}}}`, type: 'UUID', label: `Rule ${i}` }));
+  const sections = [{ id: 0, kind: 'common', title: '', text: context.map(c => c.id).join(' ') }];
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (_, options) => {
+    const { messages } = JSON.parse(options.body);
+    const data = JSON.parse(messages[1].content);
+    if (++calls === 1) return response(JSON.stringify({ sections: [{ id: 0, bullets: ['Private model prose.'] }] }));
+    assert(messages[0].content.endsWith(JSON.stringify([{ id: 0, tokens: data.context.map(c => c.id) }])));
+    assert(!messages[0].content.includes('Private model prose.'));
+    return response(JSON.stringify({ sections: [{ id: 0, bullets: [data.sections[0].text] }] }));
+  });
+  await assert.rejects(requestSummary({ sections, context }, config), error => {
+    assert.deepEqual(error.counts, { missing: 29, duplicate: 0, unexpected: 0 });
+    assert.doesNotMatch(error.message, /Private model prose/);
+    return error.category === 'placeholders';
+  });
+  assert.equal(calls, 1, 'provider never retries on its own');
+  assert.deepEqual(await requestSummary({ sections, context }, config, undefined, 2, true), { sections: [{ id: 0, bullets: [sections[0].text] }] });
 });
 
 test('provider rejects malformed, ungrounded, redirected, oversized and failed responses without leaking details', async t => {
@@ -153,7 +191,7 @@ test('provider key is optional and authentication failures are safe and distingu
   let status = 200;
   t.mock.method(globalThis, 'fetch', async (_url, options) => {
     assert.equal(options.headers.Authorization, undefined);
-    return status === 200 ? response(JSON.stringify(value)) : new Response('hidden-server-detail', { status });
+    return status === 200 ? response(JSON.stringify(wire)) : new Response('hidden-server-detail', { status });
   });
   const noKey = { ...config, key: undefined };
   assert.deepEqual(await requestSummary(content, noKey), value);
@@ -195,7 +233,7 @@ test('typed provider reasons, timeout bounds and metadata-only diagnostics', asy
     assert.deepEqual(Object.keys(args[1]), ['category', 'status', 'attempt', 'elapsedMs']);
     assert.doesNotMatch(JSON.stringify(args), /hidden-server-detail|synthetic-secret|https:\/\//);
   }
-  send = () => response(JSON.stringify(value));
+  send = () => response(JSON.stringify(wire));
   await requestSummary(content, config);
   assert.equal(debug.mock.callCount(), cases.length);
 });

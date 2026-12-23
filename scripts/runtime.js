@@ -142,7 +142,7 @@ function obtain(content, config, { force = false, signal, liveCheck } = {}) {
       await backoff(Math.max(250, error.retryAfter), signal);
       const current = await check();
       if (setting('retryOnce') === false) throw error;
-      summary = await requestSummary(content, current, signal, 2);
+      summary = await requestSummary(content, current, signal, 2, error.category === 'placeholders');
     }
     await check();
     active();

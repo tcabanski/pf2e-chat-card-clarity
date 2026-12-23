@@ -254,3 +254,29 @@ button.psh-summary-toggle:not(.psh-summary > button) { display: block; width: au
 .pf2e.chat-card button.psh-summary-toggle:not(.psh-summary > button):is(:hover, :focus) { color: inherit; background: transparent; text-shadow: none; box-shadow: none; }
 .pf2e.chat-card button.psh-summary-toggle:not(.psh-summary > button):focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 @media (any-pointer: coarse) { button.psh-summary-toggle:not(.psh-summary > button) { min-height: 44px; min-width: 44px; } }
+
+.psh-summary-outcomes {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  margin: .25em 0;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+}
+.psh-summary-outcomes :is(th, td) {
+  padding: .2em .3em;
+  text-align: start;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  color: inherit;
+  background: transparent;
+}
+.psh-summary-outcomes th:first-child { width: 40%; }
+.psh-summary-outcomes thead { background: transparent; color: inherit; text-shadow: none; }
+.psh-summary :is(a, [data-pf2-action], [data-pf2-checkgroup], button) {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

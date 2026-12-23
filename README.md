@@ -1,4 +1,4 @@
-# PF2e Chat Card Clarity — v0.3.0
+# PF2e Chat Card Clarity — v0.3.1
 
 AI-assisted combat reference summaries for **spell chat cards only** in the designated GM's browser. Supports Foundry VTT **v14** and Pathfinder Second Edition **8.x** (integration based on PF2e 8.7.2). No changes to spell or chat documents, or to other clients.
 
@@ -10,7 +10,9 @@ In Foundry's Setup → Add-on Modules → Install Module, paste the manifest URL
 https://raw.githubusercontent.com/tcabanski/pf2e-chat-card-clarity/main/module.json
 ```
 
-For this specific test release, once published, use the [v0.3.0 manifest](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.3.0/module.json) or [module.zip](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.3.0/module.zip). Enable the module in a PF2e world. No dependencies required.
+For this specific test release, once published, use the [v0.3.1 manifest](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.3.1/module.json) or [module.zip](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.3.1/module.zip). Enable the module in a PF2e world. No dependencies required.
+
+**Updating from v0.3.0:** Use Foundry's **Check for Updates** to update the existing module in place; no pinned manifest installation or uninstall is needed. Saved custom prompts remain unchanged. To adopt the updated default, use **Reset prompt**, then **Save Changes**. The cache fingerprint changes automatically so stale entries are not used; the v3 cache is retained and does not need clearing.
 
 **Fresh install:** Disable and uninstall PF2e Spell Highlighter (`pf2e-spell-highlighter`) first if installed. Settings, credentials and cache are not migrated; old cache exports cannot be imported.
 
@@ -21,7 +23,7 @@ For this specific test release, once published, use the [v0.3.0 manifest](https:
 3. Open **Spell Cache** and choose **Process compendium** to summarize missing or changed spells from `pf2e.spells-srd`. Read the cost and privacy confirmation first. Cancel and rerun to resume or retry failures. HTTP 401/403 stops the run; check the provider credentials and model access before retrying. **Force reprocess all spells** deliberately requests even cached spells and replaces entries only on success. Use it to refresh existing results after changing the provider model. An interrupted force run can resume in the same page session with unchanged provider settings; after reload, it starts over.
 4. Cached summaries appear automatically. Optionally enable **Request AI results for new spells**, off by default. Only new, visible, uncached spell cards in the designated GM's session can trigger live requests; history, rerenders and edits do not initiate requests.
 
-Summaries use compact labeled bullets and source-based sections: choices, phases (such as Arrive/Depart), save outcomes and sequential steps remain separate when recognized in the spell text. Named choices are expandable individually or all together. **Show original** / **Show summary** switches the narrative on each card without an AI request. The original enriched controls and generated spell statistics remain available. **Always consult the original for adjudication.**
+Summaries adapt to the source: compact Save/Effect tables for simple outcome groups and concise, source-based heightening text, with descriptive intros omitted selectively. Choices, phases (such as Arrive/Depart) and sequential steps remain separate when recognized; named choices and controls are preserved. Named choices are expandable individually or all together. Cards with little benefit from summarization keep the original visible without a toggle; otherwise **Show original** / **Show summary** switches the narrative without an AI request. The original enriched controls and generated spell statistics remain available. **Always consult the original for adjudication.**
 
 The editable multiline **Summary prompt** controls style; fixed rules and output safeguards still apply. Blank uses the built-in default. **Reset prompt** restores that default in the form; **Undo reset** restores the previous draft until edited. Both leave other pending fields alone and require **Save Changes** to apply. Changing the effective prompt selects a separate cache identity; use Process compendium or an eligible new cast to generate results. Saving settings alone makes no paid requests.
 
@@ -37,7 +39,7 @@ Export a backup before clearing or changing browsers/origins. Import accepts tru
 - Use HTTPS or HTTP loopback. Redirects are rejected, and the provider must allow browser CORS from the Foundry origin. URL, model and prompt are browser-local client settings; never place secrets in them.
 - The optional key is masked on entry and stored in plain browser localStorage per Foundry origin, world, GM and exact endpoint; it is never filled back into the field, stored in Foundry settings, exported or logged. Blank retains a saved key for an unchanged URL; enter a replacement or check **Clear saved API key on save**. Editing the URL clears an unsaved key and never sends the saved key to a different endpoint. This is not a secure vault: same-origin scripts and anyone with access to the browser profile may read it. Use restricted keys, trusted modules and a private browser profile.
 - **Request timeout (seconds)** defaults to 60 (5–180); **Concurrent requests** defaults to 2 (1–4). **Retry new spell requests once** is enabled by default and may incur an extra charge for transient failures or invalid output on live spells only. Bulk processing and Test Connection do not automatically retry. **Debug logging** is opt-in and logs safe request categories, status, attempt and elapsed time, not spell text, credentials, endpoints or raw errors.
-- Generated output is checked against source section identities, structure and control placeholders; imported entries are validated before storage and again against the spell on use. The module renders its own markup and reuses matching original controls, never model HTML. Invalid output, ambiguous mappings and incompatible enriched markup leave the original visible. AI summaries can still omit or misstate mechanics; validation is not a guarantee of rules accuracy.
+- Generated output is checked against source section identities, structure and control placeholders; provider semantic placeholders may move only within their original section. Invalid controls can trigger a corrective retry under the existing bounded live retry policy; the retry count is unchanged. Imported entries are validated before storage and again against the spell on use. The module renders its own markup and reuses matching original controls, never model HTML. Invalid output, ambiguous mappings and incompatible enriched markup leave the original visible. AI summaries can still omit or misstate mechanics; validation is not a guarantee of rules accuracy.
 - Use one active designated GM browser/tab to avoid duplicate requests. Clock skew or delayed rendering can prevent automatic requests. Compatibility with custom chat markup is not guaranteed. This release has not been verified in a live Foundry deployment.
 
 ## Local checks and build
@@ -46,7 +48,7 @@ Use Node.js 22+ and Python 3.10+; no `npm install` needed.
 
 ```sh
 npm test
-python3 tools/build.py --version 0.3.0
+python3 tools/build.py --version 0.3.1
 ```
 
 The build runs syntax checks and Node standard library tests, validates manifest/version metadata, and writes deterministic `dist/module.zip` and identical `dist/module.json`. The ZIP contains only explicitly allowed runtime files, with the manifest at its root. If Chromium is already installed, `node tests/browser-check.mjs` additionally checks DOM and IndexedDB behavior in a disposable browser profile (set `CHROMIUM` if needed).
@@ -56,7 +58,7 @@ The build runs syntax checks and Node standard library tests, validates manifest
 Publication requires explicit authorization and separately authenticated `gh`. Increment the numeric version beyond **all** previous GitHub version tags, including prereleases. Keep the version in `module.json`, `package.json` and the tagged download URL in sync. Test/build, review and commit on a release staging branch and push the commit without advancing `main`. From a clean staging checkout:
 
 ```sh
-bash tools/release.sh --publish 0.3.0
+bash tools/release.sh --publish 0.3.1
 ```
 
 The script rebuilds, checks every remote tag page, creates the exact checkout commit's tag and publishes a GitHub prerelease with both manifest and ZIP assets in `tcabanski/pf2e-chat-card-clarity`. Keep previous tags when renaming the repository. Verify both assets before advancing `main`. If publication fails, leave `main` unchanged and inspect the draft/release instead of overwriting a published version.

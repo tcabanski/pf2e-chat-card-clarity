@@ -12,7 +12,7 @@ test('balanced tags retain labels and nested formulas in order', () => {
   for (const bad of ['@Damage[2d6[fire]', '@Check[]', '[[/r 1d6]', '@UUID[x]{Label', '{{0}}']) assert.throws(() => parseTags(bad));
 });
 
-test('accept structured output with exact ordered placeholders, and untagged prose variations', () => {
+test('accept structured output with exact section placeholders, and untagged prose variations', () => {
   const sections = source('Use {{0}}.', 'A restriction. {{1}} and {{2}}.', 'Lasts 1 round.');
   const value = response(['Use {{0}}.'], ['Restriction: {{1}}', '> Also {{2}}'], ['Duration: 1 rd.']);
   assert.equal(validateSummary(value, sections), value);
@@ -26,7 +26,7 @@ test('reject missing, duplicate, reordered, and cross-section placeholders witho
     [response(['Private detail'], ['{{1}}']), { missing: 1, duplicate: 0, unexpected: 0 }],
     [response(['{{0}} {{0}}'], ['{{1}}']), { missing: 0, duplicate: 1, unexpected: 0 }],
     [response(['{{0}}'], ['{{2}}']), { missing: 1, duplicate: 0, unexpected: 1 }],
-    [response(['{{1}}'], ['{{0}}']), { missing: 0, duplicate: 0, unexpected: 0 }],
+    [response(['{{1}}'], ['{{0}}']), { missing: 1, duplicate: 0, unexpected: 1 }],
     [response(['{{0}} {{1}}'], ['Other effect']), { missing: 0, duplicate: 0, unexpected: 1 }],
     [response(['Other effect'], ['{{0}} {{1}}']), { missing: 1, duplicate: 0, unexpected: 0 }]
   ]) {
@@ -37,7 +37,7 @@ test('reject missing, duplicate, reordered, and cross-section placeholders witho
       return true;
     });
   }
-  for (const value of [response(['{{1}}']), response(['{{0}}'], ['{{0}}']), response(['{{0}} {{2}}']), response(['{{1}} {{0}}']), response(['{{00}}'])]) {
+  for (const value of [response(['{{1}}']), response(['{{0}}'], ['{{0}}']), response(['{{0}} {{2}}']), response(['{{00}}'])]) {
     assert.throws(() => validateSummary(value), SummaryPlaceholderError);
   }
 });
@@ -62,6 +62,21 @@ test('custom style cannot replace structured output and mechanics guardrails', (
   const prompt = effectiveSummaryPrompt('Custom style');
   assert.match(prompt, /^Custom style\n\nReturn only JSON/);
   assert.match(prompt, /Preserve ALL mechanical effects/);
-  assert.match(prompt, /exactly once in its own source section in original order/);
+  assert.match(prompt, /exactly once in its own source section/);
   assert.match(prompt, /\{"sections":\[\{"id":0,"bullets":/);
+});
+
+test('reordering within a section and explicit original are valid', () => {
+  const value = response(['{{1}} then {{0}}']);
+  assert.equal(validateSummary(value, source('Use {{0}} then {{1}}.')), value);
+  assert.equal(validateSummary(value), value);
+  assert.deepEqual(validateSummary({ original: true }, source('Unsafe to shorten.')), { original: true });
+});
+
+test('empty sections only for unmistakable descriptive prose', () => {
+  const intro = 'You distort time itself.';
+  assert.deepEqual(validateSummary(response([], ['Target: 1 creature.']), source(intro, 'Target one creature.')), response([], ['Target: 1 creature.']));
+  for (const text of ['You distort time for 1 round.', 'You distort time for one round.', 'You summon a Large creature.', 'You distort time only for foes.', 'You distort time. {{0}}', 'Choose one form.', 'You distort time until the target moves.', 'You create difficult terrain.', 'You create darkness.', 'You alter the target’s attitude.', 'You bend light to become invisible.']) assert.throws(() => validateSummary(response([]), source(text)));
+  for (const kind of ['outcome', 'choice', 'phase', 'step']) assert.throws(() => validateSummary(response([]), [{ id: 0, kind, title: '', text: intro }]));
+  assert.throws(() => validateSummary(response([]), [{ id: 0, kind: 'common', title: 'Heightened (+1)', text: intro }]));
 });

@@ -23,7 +23,7 @@ globalThis.fetch = async (_url, options) => {
   assert(!options.headers.Authorization, 'provider key is optional');
   if (authStatus) return new Response('private provider error', { status: authStatus });
   if (fail) return new Response('', { status: 503 });
-  return reply(structured(data.sections));
+  return reply(structured(data.sections, [data.sections[0].text.replace(/^Only (.+?) (?:are permitted to|have permission to) (.+?)\.$/, '$1 only; $2.') ]));
 };
 const item = text => ({ type: 'spell', system: { description: { value: `<p>${text}</p>`, gm: 'private synthetic note' } } });
 const msg = (id, text, extras = {}) => ({ id, timestamp: Date.now(), visible: true, isContentVisible: true, item: item(text), ...extras });
@@ -257,7 +257,8 @@ try {
   settings.providerUrl = 'https://example.invalid/v1/chat/completions';
   await cache.clear();
   startLiveClock();
-  const text = 'Only silver doors open.';
+  const text = 'Only silver doors are permitted to open.';
+  const conciseText = 'silver doors only; open.';
   const old = msg('history', text, { timestamp: Date.now() - 300_000 });
   const oldCard = card(text);
   onCreateMessage(old);
@@ -314,16 +315,16 @@ try {
   assert(calls === 0, 'detached live cards never initiate requests before insertion');
   collapsed.prepend(first, second);
   await until(() => marked(first) && marked(second));
-  assert(calls === 1 && marked(first) === text && marked(second) === text, 'both creation orders, one hash request');
+  assert(calls === 1 && marked(first) === conciseText && marked(second) === conciseText, 'both creation orders, one hash request');
   settings.autoRequest = false;
   const delayedHistory = card(text, false);
   onRenderMessage(old, delayedHistory);
   await new Promise(resolve => setTimeout(resolve, 90));
-  assert(marked(delayedHistory) === text, 'cached history painted before insertion');
+  assert(marked(delayedHistory) === conciseText, 'cached history painted before insertion');
   collapsed.prepend(delayedHistory);
   onRenderMessage(old, delayedHistory);
   await until(() => marked(delayedHistory));
-  assert(calls === 1 && marked(delayedHistory) === text, 'cached history in collapsed tab is offline');
+  assert(calls === 1 && marked(delayedHistory) === conciseText, 'cached history in collapsed tab is offline');
   settings.autoRequest = true;
   const detached = msg('detached', 'Only unattached doors open.');
   const detachedCard = card('Only unattached doors open.', false);
@@ -392,13 +393,13 @@ try {
   await clearCache();
   assert(await cache.count() === 0, 'designated GM can clear cache');
   // Same item in compendium and live chat, with card-specific enriched controls.
-  const raw = 'Only allies can pass. Use @UUID[Compendium.pf2e.Item.Test]{Target}, @Check[reflex|dc:15]{Save}, @Damage[2d6[fire]]{Fire}, @Template[cone|distance:15]{Cone}, [[/r 1d6]]{Roll}, <span class="action-glyph">A</span> and <a href="/rules">Rule</a>.';
-  const enriched = 'Only allies can pass. Use <a class="content-link" data-uuid="Compendium.pf2e.Item.Test">Target</a>, <a class="inline-check" data-pf2-check="reflex">Save</a>, <a class="inline-roll" data-damage-roll="fire">Fire</a>, <a data-pf2-effect-area="cone">Cone</a>, <a class="inline-roll" data-roll="1d6">Roll</a>, <span class="action-glyph">A</span> and <a href="/rules">Rule</a>.';
+  const raw = 'Only allies are permitted to pass through the barrier. Use @UUID[Compendium.pf2e.Item.Test]{Target}, @Check[reflex|dc:15]{Save}, @Damage[2d6[fire]]{Fire}, @Template[cone|distance:15]{Cone}, [[/r 1d6]]{Roll}, <span class="action-glyph">A</span> and <a href="/rules">Rule</a>.';
+  const enriched = 'Only allies are permitted to pass through the barrier. Use <a class="content-link" data-uuid="Compendium.pf2e.Item.Test">Target</a>, <a class="inline-check" data-pf2-check="reflex">Save</a>, <a class="inline-roll" data-damage-roll="fire">Fire</a>, <a data-pf2-effect-area="cone">Cone</a>, <a class="inline-roll" data-roll="1d6">Roll</a>, <span class="action-glyph">A</span> and <a href="/rules">Rule</a>.';
   const spell = item(raw), summary = await spellContent(spell);
   assert(/^s3:[a-f0-9]{16}$/.test(summary.hash) && summary.tokens.length === 7, 'summary identity and all protected tokens');
   assert((await spellContent(item(raw + ' Heightened: +1 die.'))).hash !== summary.hash, 'description changes fingerprint');
   onDesignationChange();
-  const bullets = ['Only allies can pass.', '> Use: {{0}}, {{1}}, {{2}}, {{3}}.', '> Then: {{4}}, {{5}} and {{6}}.'];
+  const bullets = ['Allies only: Pass barrier.', '> Use: {{0}}, {{1}}, {{2}}, {{3}}.', '> Then: {{4}}, {{5}} and {{6}}.'];
   let output = bullets;
   globalThis.fetch = async (_url, options) => {
     calls++;
@@ -406,7 +407,7 @@ try {
     const data = JSON.parse(messages[1].content);
     assert(messages[0].content === effectiveSummaryPrompt(settings.summaryPrompt), 'provider receives current style and fixed guardrails');
     assert(Object.keys(data).sort().join(',') === 'context,sections' && !/private synthetic note|<a |Compendium\.pf2e|test-world|test-gm|\/rules/.test(JSON.stringify(data)), 'summary sends only safe source sections and context, no HTML, GM notes or identifiers');
-    return reply(structured(data.sections, output));
+    return reply(structured(data.sections, output.map(bullet => bullet.replace(/\{\{(\d+)\}\}/g, (_, i) => data.context[Number(i)].id))));
   };
   documents.clear(); documents.set('summary', spell);
   const beforeSummary = calls;
@@ -524,9 +525,9 @@ try {
   onCreateMessage(wrong); onRenderMessage(wrong, wrongRoot);
   await until(() => calls === beforeSummary + 2); await pause();
   assert(wrongRoot.innerHTML === wrongHTML && await cache.get((await spellContent(wrong.item)).hash, (await spellContent(wrong.item)).sections) === null, 'invalid live response not stored or rendered');
-  const plain = msg('plain-live', 'Only allies can pass for one round.');
-  const plainRoot = makeCard('Only allies can pass for one round.');
-  output = ['Allies only; 1 round.'];
+  const plain = msg('plain-live', 'Only allies are permitted to pass through the barrier for one round.');
+  const plainRoot = makeCard('Only allies are permitted to pass through the barrier for one round.');
+  output = ['Allies only; pass barrier for 1 round.'];
   onCreateMessage(plain); onRenderMessage(plain, plainRoot);
   await until(() => plainRoot.querySelector('.psh-summary'));
   assert(calls === beforeSummary + 3, 'untagged live summary miss');
@@ -564,22 +565,22 @@ try {
   documents.set('plain', plain.item);
   const beforeEdit = calls;
   const originalPlain = await spellContent(plain.item);
-  plain.item.system.description.value = '<p>Only allies can pass for two rounds.</p>';
-  output = ['Allies only; 2 rounds.'];
+  plain.item.system.description.value = '<p>Only allies are permitted to pass through the barrier for two rounds.</p>';
+  output = ['Allies only; pass barrier for 2 rounds.'];
   const proseEdit = await spellContent(plain.item);
   const editedBulk = await processCompendium();
   assert(editedBulk.completed === 1 && editedBulk.skipped === 1 && calls === beforeEdit + 1 && proseEdit.hash !== originalPlain.hash && (await cache.get(proseEdit.hash, proseEdit.sections))?.sections[0].bullets[0] === output[0], 'ordinary bulk reprocesses only the changed spell');
-  plain.item.system.description.value = '<p>Only allies can pass for <em>two rounds</em>.</p>';
+  plain.item.system.description.value = '<p>Only allies are permitted to pass through the barrier for <em>two rounds</em>.</p>';
   const markupEdit = await spellContent(plain.item);
   assert(markupEdit.text === proseEdit.text && markupEdit.hash !== proseEdit.hash, 'markup-only change invalidates summary despite identical normalized text');
-  const editedHTML = 'Only allies can pass for <em>two rounds</em>.';
+  const editedHTML = 'Only allies are permitted to pass through the barrier for <em>two rounds</em>.';
   const offline = msg('edited-offline', '', { item: plain.item });
   const offlineRoot = makeCard(editedHTML), offlineHTML = offlineRoot.innerHTML;
   onCreateMessage(offline); onRenderMessage(offline, offlineRoot);
   await pause();
   assert(offlineRoot.innerHTML === offlineHTML && calls === beforeEdit + 1 && await cache.get(markupEdit.hash, markupEdit.sections) === null, 'changed spell has no stale summary or request with auto-request off');
   settings.autoRequest = true;
-  output = ['Duration: 2 rounds; allies only.'];
+  output = ['Barrier: Allies only; 2 rounds.'];
   const recast = msg('edited-recast', '', { item: plain.item }), recastRoot = makeCard(editedHTML);
   onCreateMessage(recast); onRenderMessage(recast, recastRoot);
   await until(() => recastRoot.querySelector('.psh-summary'));
@@ -600,8 +601,9 @@ try {
   assert(calls === beforeStyle && !unchangedRoot.querySelector('.psh-summary') && await cache.get(custom.hash, custom.sections) === null, 'saving style and rendering history never requests');
   documents.clear(); documents.set('plain', plain.item);
   assert((await processCompendium()).completed === 1 && calls === beforeStyle + 1, 'custom style sent in ordinary bulk');
-  const customLive = msg('custom-live', 'Only a new target can pass.');
-  const customRoot = makeCard('Only a new target can pass.');
+  output = ['Barrier: New target only; 2 rounds.'];
+  const customLive = msg('custom-live', 'Only a new target is permitted to pass through the barrier for two rounds.');
+  const customRoot = makeCard('Only a new target is permitted to pass through the barrier for two rounds.');
   onCreateMessage(customLive); onRenderMessage(customLive, customRoot);
   await until(() => customRoot.querySelector('.psh-summary'));
   assert(calls === beforeStyle + 2 && await cache.get((await spellContent(customLive.item, style)).hash, (await spellContent(customLive.item, style)).sections), 'custom live result uses same style identity');
@@ -626,8 +628,8 @@ try {
     const name = `Construct ${i + 1}`, uuid = `Compendium.synthetic.Item.Option${i}`;
     const prefix = `<strong>${name}:</strong> Speed ${20 + i * 5} ft. <strong>Arrive:</strong> `;
     return {
-      source: `${prefix}@Template[burst|distance:10]{Area} @Check[reflex]{Reflex} @Damage[1d6[fire]]{Heat}. Depart: @UUID[${uuid}]{Mark} @Check[will]{Will}.`,
-      html: `${prefix}<a data-effect-area="" class="effect-area" data-type="burst" data-distance="10"><i inert></i>Area</a> <a data-pf2-check="reflex">Reflex</a> <a data-damage-roll="fire">Heat</a>. Depart: <a data-uuid="${uuid}">Mark</a> <a data-pf2-check="will">Will</a>.`,
+      source: `${prefix}@Template[burst|distance:10]{Area} @Check[reflex]{Reflex} @Damage[1d6[fire]]{Heat}. <strong>Depart:</strong> @UUID[${uuid}]{Mark} @Check[will]{Will}.`,
+      html: `${prefix}<a data-effect-area="" class="effect-area" data-type="burst" data-distance="10"><i inert></i>Area</a> <a data-pf2-check="reflex">Reflex</a> <a data-damage-roll="fire">Heat</a>. <strong>Depart:</strong> <a data-uuid="${uuid}">Mark</a> <a data-pf2-check="will">Will</a>.`,
     };
   });
   const choiceMarkup = key => `<p>Choose one option.</p><ul>${choices.map(c => `<li>${c[key]}</li>`).join('')}</ul>`;
@@ -648,13 +650,31 @@ try {
     const body = JSON.parse(options.body);
     assert(body.max_tokens === 8192, 'larger output budget');
     const result = structured(requestData(options).sections);
-    if (++attempts === 1) result.sections.at(-1).bullets[0] = result.sections.at(-1).bullets[0].replace(/\{\{34\}\}/, '');
+    const data = requestData(options);
+    if (++attempts === 1) {
+      const missing = new Set(data.context.slice(0, 29).map(c => c.id));
+      for (const section of result.sections) section.bullets = section.bullets.map(b => b.replace(/\[[^\]]+\]/g, token => missing.has(token) ? '' : token));
+    } else {
+      const expected = data.sections.map(({ id, text }) => ({ id, tokens: data.context.map(c => c.id).filter(token => text.includes(token)) }));
+      assert(body.messages[0].content.endsWith(JSON.stringify(expected)), 'corrective retry lists expected source tokens by section');
+      for (const section of result.sections) {
+        const tokens = section.bullets[0].match(/\[[^\]]+\]/g) ?? [];
+        if (tokens.length > 1) section.bullets = [section.bullets[0].replace(/\[[^\]]+\]/g, () => tokens.pop())];
+      }
+    }
     return reply(result);
   };
   onCreateMessage(complex); onRenderMessage(complex, complexRoot);
   await until(() => complexRoot.querySelector('.psh-summary'));
   assert(attempts === 2 && warnings.length === 0 && controls.every(a => complexRoot.querySelector('.psh-summary').contains(a)), 'missing placeholders retried quietly; all 35 native controls preserved');
   assert(diagnostics.length === 2 && diagnostics[0][1].category === 'placeholders' && diagnostics[1][1].attempt === 2 && !JSON.stringify(diagnostics).includes('Construct'), 'safe attempt metadata only');
+  const complexToggle = complexRoot.querySelector('.psh-summary-toggle');
+  const newOrder = [...complexRoot.querySelectorAll('.psh-summary a')];
+  assert(newOrder[0] === controls[2] && newOrder[2] === controls[0], `choice section reorders native controls by ID: ${newOrder.map(n => controls.indexOf(n)).join(',')}`);
+  complexToggle.click();
+  assert([...complexRoot.querySelectorAll('a')].every((n, i) => n === controls[i]), 'choice original order restored');
+  complexToggle.click();
+  assert([...complexRoot.querySelectorAll('.psh-summary a')].every((n, i) => n === newOrder[i]), 'choice summary order restored');
   console.debug = originalDebug; settings.debugLogging = false;
 
   const cast = (id, text = `Only ${id} applies.`) => {
