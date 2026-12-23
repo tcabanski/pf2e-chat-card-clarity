@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { RequestQueue, isNewMessage, isDesignatedGM, saveProviderKey, hasProviderKey, testProviderConnection } from '../scripts/runtime.js';
+import { RequestQueue, isNewMessage, isDesignatedGM, saveProviderKey, hasProviderKey, testProviderConnection, processCompendium, clearCache, saveImport } from '../scripts/runtime.js';
 
 function deferred() {
   let resolve;
@@ -52,7 +52,7 @@ test('freshness requires a post-ready, recent document timestamp (event gate is 
   assert.equal(isNewMessage({}, now, 0), false);
 });
 
-test('browser key persists for exact endpoint, world and designated GM; blank keeps, clear removes', async t => {
+test('browser key persists for exact endpoint, world and GM independent of designation; blank keeps, clear removes', async t => {
   const url = 'https://example.invalid/v1/chat/completions';
   const other = 'http://localhost:1234/v1/chat/completions';
   const rows = new Map();
@@ -65,10 +65,10 @@ test('browser key persists for exact endpoint, world and designated GM; blank ke
   globalThis.game = { world: { id: 'world-a' }, user: { id: 'gm-a', isGM: true }, settings: { get: () => gmId } };
   t.after(() => { delete globalThis.game; });
   assert.equal(isDesignatedGM(), false);
-  assert.throws(() => saveProviderKey(url, 'synthetic-key'), /Select this GM/);
-  gmId = game.user.id;
   assert.equal(hasProviderKey(url), false);
   saveProviderKey(url, 'synthetic-key');
+  assert.equal(hasProviderKey(url), true);
+  gmId = game.user.id;
   assert.equal(rows.size, 1);
   // Fresh module instance reads persisted browser storage, not a module variable.
   const reloaded = await import('../scripts/runtime.js?reload');
@@ -81,11 +81,20 @@ test('browser key persists for exact endpoint, world and designated GM; blank ke
   game.world.id = 'world-a';
   game.user.id = gmId = 'gm-b';
   assert.equal(hasProviderKey(url), false);
+  saveProviderKey(other, 'synthetic-other-gm');
   game.user.id = 'gm-a';
-  assert.equal(hasProviderKey(url), false);
+  assert.equal(hasProviderKey(url), true);
+  game.user.id = 'gm-b';
+  assert.equal(hasProviderKey(other), true);
+  saveProviderKey(other, '', true);
+  game.user.id = 'gm-a';
+  assert.equal(hasProviderKey(url), true);
+  assert.equal(hasProviderKey(other), false);
   gmId = 'gm-a';
   game.user.isGM = false;
-  assert.throws(() => saveProviderKey(url, '', true), /Select this GM/);
+  assert.equal(hasProviderKey(url), false);
+  assert.throws(() => saveProviderKey(url, '', true), /Only GMs/);
+  assert.throws(() => saveProviderKey(other, 'synthetic-new'), /Only GMs/);
   game.user.isGM = true;
   assert.equal(hasProviderKey(url), true);
   assert.throws(() => saveProviderKey('http://example.invalid/', 'synthetic-new'), /HTTPS/);
@@ -109,7 +118,8 @@ test('test connection uses current values, never sends a saved key to a differen
     getItem: key => rows.get(key) ?? null, setItem: (key, value) => rows.set(key, value), removeItem: key => rows.delete(key)
   } });
   t.after(() => descriptor ? Object.defineProperty(globalThis, 'localStorage', descriptor) : delete globalThis.localStorage);
-  globalThis.game = { world: { id: 'world' }, user: { id: 'gm', isGM: true }, settings: { get: () => 'gm' } };
+  let gmId = '';
+  globalThis.game = { world: { id: 'world' }, user: { id: 'gm', isGM: true }, settings: { get: () => gmId } };
   t.after(() => { delete globalThis.game; });
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (endpoint, options) => {
@@ -119,6 +129,7 @@ test('test connection uses current values, never sends a saved key to a differen
   saveProviderKey(url, 'synthetic-key');
   const original = [...rows];
   await testProviderConnection(url, 'unsaved-model', '');
+  gmId = 'other-gm';
   await testProviderConnection(other, 'local-model', '');
   await testProviderConnection(other, 'local-model', 'synthetic-new');
   await testProviderConnection(url, 'unsaved-model', '', true);
@@ -128,8 +139,18 @@ test('test connection uses current values, never sends a saved key to a differen
   assert.equal(calls[0][2].model, 'unsaved-model');
   assert.equal(calls[0][2].messages[1].content, 'The target can move only once per turn.');
   assert.deepEqual([...rows], original);
+  for (const designation of ['', 'other-gm']) {
+    gmId = designation;
+    await assert.rejects(processCompendium(), /Select this GM/);
+    await assert.rejects(clearCache(), /Select this GM/);
+    await assert.rejects(saveImport({ version: 1, entries: [] }), /Select this GM/);
+  }
+  gmId = 'gm';
   game.user.isGM = false;
-  await assert.rejects(testProviderConnection(url, 'model', 'synthetic-new'), /Select this GM/);
+  await assert.rejects(testProviderConnection(url, 'model', 'synthetic-new'), /Only GMs/);
+  await assert.rejects(processCompendium(), /Select this GM/);
+  await assert.rejects(clearCache(), /Select this GM/);
+  await assert.rejects(saveImport({ version: 1, entries: [] }), /Select this GM/);
   assert.equal(calls.length, 4);
 });
 
@@ -164,6 +185,7 @@ test('Foundry settings and hooks register only on supported version, with opt-in
     assert.equal(on.has('renderSettingsConfig'), true);
     assert.equal(settings.get('autoRequest').default, false);
     assert.equal(settings.get('providerUrl').scope, 'client');
+    assert.equal(settings.get('model').scope, 'client');
     assert.equal(settings.has('key'), false);
     assert.equal(menu.config.restricted, true);
     assert.equal(on.has('renderChatMessageHTML'), true);

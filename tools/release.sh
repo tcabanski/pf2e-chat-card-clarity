@@ -16,6 +16,18 @@ if [[ $(git branch --show-current) == main ]]; then
   exit 1
 fi
 python3 tools/build.py --version "$version"
+# Compare numeric components of all remote version tags, including prereleases.
+gh api --paginate --slurp repos/tcabanski/pf2e-spell-highlighter/tags | python3 -c '
+import json, re, sys
+requested = tuple(map(int, sys.argv[1].split(".")))
+pages = json.load(sys.stdin)
+if not isinstance(pages, list) or not pages or not all(isinstance(page, list) for page in pages):
+    sys.exit("Invalid tag listing.")
+versions = [tuple(map(int, match.groups())) for page in pages for tag in page
+            if (match := re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)(?:[-+].+)?", tag["name"]))]
+if versions and requested <= max(versions):
+    sys.exit("Release version must exceed v" + ".".join(map(str, max(versions))))
+' "$version"
 commit=$(git rev-parse HEAD)
 # The commit must already exist on GitHub. Creating the ref fails if the tag
 # exists, rather than accidentally publishing assets for a different commit.

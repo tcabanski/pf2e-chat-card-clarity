@@ -1,4 +1,4 @@
-import { ID, DEFAULT_PROMPT, onCreateMessage, onRenderMessage, startLiveClock, onDesignationChange, refreshMarkerStyles, isDesignatedGM, hasProviderKey, saveProviderKey, testProviderConnection } from './runtime.js';
+import { ID, DEFAULT_PROMPT, onCreateMessage, onRenderMessage, startLiveClock, onDesignationChange, refreshMarkerStyles, hasProviderKey, saveProviderKey, testProviderConnection } from './runtime.js';
 import { CacheMenu } from './menu.js';
 
 function supported() {
@@ -14,9 +14,14 @@ function renderProviderSettings(app, html) {
   for (const control of html.querySelectorAll(`[name^="${ID}."]`)) {
     control.closest('.form-group')?.classList.add('psh-setting');
   }
-  if (!isDesignatedGM()) return;
   const field = name => html.querySelector(`[name="${ID}.${name}"]`);
   const url = field('providerUrl'), model = field('model');
+  if (!game.user?.isGM) {
+    // Keep client settings registered, but omit these fields from player forms.
+    url?.closest('.form-group')?.remove();
+    model?.closest('.form-group')?.remove();
+    return;
+  }
   const anchor = model?.closest('.form-group');
   const form = model?.closest('form');
   if (!url || !anchor || !form || form.querySelector('[data-psh-credentials]')) return;
@@ -46,7 +51,7 @@ function renderProviderSettings(app, html) {
   const test = form.querySelector('[data-psh-test]');
   const button = test.querySelector('button');
   const status = test.querySelector('[role="status"]');
-  const allowed = () => isDesignatedGM() && (!field('gmId') || field('gmId').value === game.user.id);
+  const allowed = () => Boolean(game.user?.isGM);
   const refresh = () => {
     const permitted = allowed();
     input.disabled = !permitted || clear.checked;
@@ -55,7 +60,7 @@ function renderProviderSettings(app, html) {
     button.setAttribute('aria-disabled', String(!permitted || testing));
     if (!permitted) {
       input.value = '';
-      keyStatus.textContent = 'Only the designated GM can use the API key.';
+      keyStatus.textContent = 'Only GMs can use the API key.';
       return;
     }
     try {
@@ -88,7 +93,7 @@ function renderProviderSettings(app, html) {
     changed();
     queueMicrotask(() => { urlChanged(); refresh(); });
   });
-  for (const control of [model, input, field('gmId')]) control?.addEventListener('input', changed);
+  for (const control of [model, input]) control?.addEventListener('input', changed);
   refresh();
   button.addEventListener('click', async () => {
     if (testing || !allowed()) return;
@@ -105,7 +110,7 @@ function renderProviderSettings(app, html) {
       result = error.message;
     } finally {
       testing = false;
-      status.textContent = !allowed() ? 'Only the designated GM can test the connection.'
+      status.textContent = !allowed() ? 'Only GMs can test the connection.'
         : started !== revision ? 'Settings changed during the test. Test again.' : result;
       refresh();
     }
@@ -133,7 +138,7 @@ Hooks.once('init', () => {
   if (!supported()) return;
   const register = (key, options) => game.settings.register(ID, key, { config: true, scope: 'client', ...options });
   register('gmId', {
-    name: 'Designated GM', hint: 'Choose your GM, save, then reopen settings. Disabled turns off highlights and requests.',
+    name: 'Designated GM', hint: 'Only the selected GM can highlight chat and process or manage the spell cache. Disabled turns off automation; any GM can configure and test the provider before saving.',
     scope: 'world', default: '', onChange: safely(onDesignationChange),
     type: new foundry.data.fields.StringField({ blank: true, choices: () => Object.fromEntries([
       ['', 'Disabled'], ...(game.users?.filter(user => user.isGM).map(user => [user.id, user.name]) ?? [])
@@ -144,10 +149,10 @@ Hooks.once('init', () => {
     scope: 'world', type: Boolean, default: false
   });
   register('providerUrl', {
-    name: 'Chat completions URL', hint: 'Full OpenAI-compatible chat/completions URL. HTTPS or HTTP loopback only; no credentials.',
+    name: 'Chat completions URL', hint: 'Browser-local provider URL for this GM. Full OpenAI-compatible chat/completions URL. HTTPS or HTTP loopback only; no credentials.',
     type: String, default: ''
   });
-  register('model', { name: 'Provider model', hint: 'Exact model identifier accepted by your endpoint.', type: String, default: '' });
+  register('model', { name: 'Provider model', hint: 'Browser-local model identifier accepted by your endpoint.', type: String, default: '' });
   register('prompt', {
     name: 'Clause selection prompt', hint: 'Require a JSON array of exact clauses or []. After prompt or model changes, Force reprocess to replace cache.',
     type: String, default: DEFAULT_PROMPT

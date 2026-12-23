@@ -9,9 +9,11 @@ const setting = name => game.settings.get(ID, name);
 export function isDesignatedGM() {
   return Boolean(game.user?.isGM && game.user.id === setting('gmId') && setting('gmId'));
 }
+// Credential configuration is independent of the designated automation GM.
+function requireProviderGM() { if (!game.user?.isGM) throw new Error('Only GMs can configure or test the provider.'); }
 // One browser-local credential per world and GM; never a Foundry setting.
 function keySlot() {
-  requireGM();
+  requireProviderGM();
   if (!game.world?.id || !game.user.id) throw new Error('Provider key storage needs a world and GM identity.');
   return `${ID}.apiKey.${JSON.stringify([game.world.id, game.user.id])}`;
 }
@@ -20,7 +22,7 @@ function readKey(slot) {
   catch { throw new Error('Browser API key storage is unavailable. Check browser storage permissions.'); }
 }
 function savedKey(url) {
-  if (!isDesignatedGM()) return '';
+  if (!game.user?.isGM) return '';
   const record = readKey(keySlot());
   return record?.url === url && typeof record.key === 'string' ? validateProviderKey(record.key) : '';
 }
@@ -36,10 +38,10 @@ export function saveProviderKey(url, value, clear = false) {
   } catch { throw new Error('Could not save or clear the browser API key. Check browser storage permissions.'); }
 }
 export async function testProviderConnection(url, model, value, clear = false) {
-  requireGM();
+  requireProviderGM();
   const key = clear ? '' : validateProviderKey(value) || savedKey(url);
   await requestClauses('The target can move only once per turn.', { url, model, key, prompt: DEFAULT_PROMPT });
-  requireGM();
+  requireProviderGM();
 }
 export function onDesignationChange() {
   if (isDesignatedGM()) return;

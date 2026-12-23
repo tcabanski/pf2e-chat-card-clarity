@@ -3,7 +3,7 @@
 <title>Spell runtime browser tests</title>
 <pre id="result">RUNNING</pre>
 <script type="module">
-import { cache, startLiveClock, onCreateMessage, onRenderMessage, processCompendium, hasProviderKey } from '../scripts/runtime.js';
+import { cache, startLiveClock, onCreateMessage, onRenderMessage, processCompendium, hasProviderKey, clearCache, saveImport, onDesignationChange } from '../scripts/runtime.js';
 import { spellContent } from '../scripts/content.js';
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
 const settings = { gmId: 'test-gm', autoRequest: true, providerUrl: 'https://example.invalid/v1/chat/completions', model: 'synthetic', prompt: 'Exact clauses only.', concurrency: 2 };
@@ -49,23 +49,62 @@ try {
   hooks.get('init')();
   const settingsForm = () => {
     const form = document.createElement('form');
-    form.innerHTML = `<div class="form-group"><input name="pf2e-spell-highlighter.providerUrl" value="${settings.providerUrl}"></div>
-      <div class="form-group"><input name="pf2e-spell-highlighter.model" value="synthetic"></div>`;
+    form.innerHTML = `<div class="form-group"><select name="pf2e-spell-highlighter.gmId"><option value="">Disabled</option><option value="test-gm">Test GM</option><option value="other-gm">Other GM</option></select></div>
+      <div class="form-group"><input name="pf2e-spell-highlighter.providerUrl" value="${settings.providerUrl}"></div>
+      <div class="form-group"><input name="pf2e-spell-highlighter.model" value="${settings.model}"></div>`;
+    form.elements.namedItem('pf2e-spell-highlighter.gmId').value = settings.gmId;
     document.body.append(form);
     hooks.get('renderSettingsConfig')({}, form);
     return form;
   };
+  settings.gmId = '';
+  game.user.isGM = false;
   let form = settingsForm();
+  assert(!form.querySelector('input[type=password], #psh-clear-key, #psh-test-connection, [name$=".providerUrl"], [name$=".model"]'), 'player has no provider controls');
+  form.remove();
+  game.user.isGM = true;
+  form = settingsForm();
   let password = form.querySelector('input[type=password]');
   assert(password && !password.name && !password.value, 'masked, unnamed blank key field');
   const endpoint = form.elements.namedItem('pf2e-spell-highlighter.providerUrl');
   endpoint.value = 'https://other.invalid/chat';
   endpoint.dispatchEvent(new Event('input', { bubbles: true }));
+  const designation = form.elements.namedItem('pf2e-spell-highlighter.gmId');
+  const model = form.elements.namedItem('pf2e-spell-highlighter.model');
+  model.value = 'unsaved-model';
   password.value = 'synthetic-key';
+  const clearKey = form.querySelector('#psh-clear-key');
+  const connection = form.querySelector('#psh-test-connection');
+  const selectGM = value => {
+    designation.value = value;
+    designation.dispatchEvent(new Event('input', { bubbles: true }));
+    designation.dispatchEvent(new Event('change', { bubbles: true }));
+    assert(!password.disabled && !clearKey.disabled && !connection.disabled && password.value === 'synthetic-key', 'designation does not gate or reset provider controls');
+  };
+  selectGM('other-gm');
+  const liveFetch = globalThis.fetch;
+  let testRequest;
+  globalThis.fetch = async (url, options) => {
+    testRequest = { url, key: options.headers.Authorization, body: JSON.parse(options.body) };
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content: '[]' } }] });
+  };
+  try {
+    connection.click();
+    selectGM('test-gm');
+    await until(() => connection.getAttribute('aria-disabled') === 'false');
+    assert(testRequest?.url === endpoint.value && testRequest.key === 'Bearer synthetic-key' && testRequest.body.model === model.value, 'one-pass test uses unsaved values');
+    assert(form.querySelector('[data-psh-test] [role="status"]').textContent.startsWith('Connection successful'), 'designation change does not invalidate test');
+    assert(!hasProviderKey(endpoint.value) && settings.gmId === '', 'test does not save key or designation');
+  } finally { globalThis.fetch = liveFetch; }
   assert(![...new FormData(form).values()].includes(password.value), 'key excluded from native form data');
+  form.addEventListener('submit', () => {
+    settings.gmId = designation.value;
+    settings.model = model.value;
+    settings.providerUrl = endpoint.value;
+  });
   form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-  assert(hasProviderKey(endpoint.value) && !hasProviderKey(settings.providerUrl), 'same-submit URL and key bound together');
-  settings.providerUrl = endpoint.value;
+  assert(hasProviderKey(endpoint.value) && settings.gmId === 'test-gm' && settings.model === 'unsaved-model', 'same-submit URL, model, key and designation saved together');
+  settings.gmId = 'other-gm';
   form.remove();
   form = settingsForm();
   password = form.querySelector('input[type=password]');
@@ -114,8 +153,10 @@ try {
   assert(hasProviderKey(settings.providerUrl), 'closing without submit preserves key');
   form.querySelector('#psh-clear-key').checked = true;
   form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-  assert(!hasProviderKey(settings.providerUrl), 'clear on submit removes stored key');
+  assert(!hasProviderKey(settings.providerUrl), 'non-designated GM can clear their key on submit');
   form.remove();
+  settings.gmId = 'test-gm';
+  settings.model = 'synthetic';
   settings.providerUrl = 'https://example.invalid/v1/chat/completions';
   await cache.clear();
   startLiveClock();
@@ -143,9 +184,18 @@ try {
   onCreateMessage(normal); onRenderMessage(normal, document.createElement('article'));
   const nonspell = msg('nonspell', text, { item: { type: 'weapon', system: { description: { value: text } } } });
   onCreateMessage(nonspell); onRenderMessage(nonspell, card(text));
-  settings.gmId = 'other-gm';
-  const other = msg('other', text);
-  onCreateMessage(other); onRenderMessage(other, card(text));
+  for (const [gmId, isGM] of [['', true], ['other-gm', true], ['test-gm', false]]) {
+    settings.gmId = gmId;
+    game.user.isGM = isGM;
+    const other = msg(`unauthorized-${gmId}-${isGM}`, text);
+    onCreateMessage(other); onRenderMessage(other, card(text));
+    for (const action of [processCompendium, clearCache, () => saveImport({ version: 1, entries: [] })]) {
+      let denied = false;
+      try { await action(); } catch (error) { denied = /Select this GM/.test(error.message); }
+      assert(denied, 'unauthorized cache operations rejected');
+    }
+  }
+  game.user.isGM = true;
   settings.gmId = 'test-gm';
   await pause();
   assert(calls === 0, 'hidden, rolls and other GM do not request');
@@ -211,7 +261,30 @@ try {
     const denied = await processCompendium();
     assert(denied.authFailed && denied.failed === 1 && denied.pending > 0 && calls - before <= 2, 'auth failure stops bulk promptly');
   }
-  await cache.clear();
+  // A designation change during requests must prevent writes and further work.
+  authStatus = 0;
+  settings.concurrency = 1;
+  let releaseRequest;
+  const pendingRequest = new Promise(resolve => { releaseRequest = resolve; });
+  globalThis.fetch = async (...args) => {
+    const response = await liveFetch(...args);
+    await pendingRequest;
+    return response;
+  };
+  const before = calls, count = await cache.count();
+  const running = processCompendium();
+  await until(() => calls > before);
+  settings.gmId = 'other-gm';
+  onDesignationChange();
+  assert(!marked(first) && !marked(second), 'losing designation removes existing highlights');
+  releaseRequest();
+  await running;
+  assert(calls === before + 1 && await cache.count() === count, 'losing designation stops bulk requests and prevents late cache writes');
+  globalThis.fetch = liveFetch;
+  settings.gmId = 'test-gm';
+  assert(await saveImport({ version: 1, entries: [] }) === 0, 'designated GM can import');
+  await clearCache();
+  assert(await cache.count() === 0, 'designated GM can clear cache');
   document.getElementById('result').textContent = 'PASS';
 } catch (error) {
   document.getElementById('result').textContent = `FAIL: ${error.stack}`;
