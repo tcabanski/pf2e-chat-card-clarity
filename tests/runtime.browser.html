@@ -3,11 +3,11 @@
 <title>Spell runtime browser tests</title>
 <pre id="result">RUNNING</pre>
 <script type="module">
-import { cache, startLiveClock, onCreateMessage, onRenderMessage, processCompendium } from '../scripts/runtime.js';
+import { cache, startLiveClock, onCreateMessage, onRenderMessage, processCompendium, hasProviderKey } from '../scripts/runtime.js';
 import { spellContent } from '../scripts/content.js';
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
 const settings = { gmId: 'test-gm', autoRequest: true, providerUrl: 'https://example.invalid/v1/chat/completions', model: 'synthetic', prompt: 'Exact clauses only.', concurrency: 2 };
-globalThis.game = { user: { isGM: true, id: 'test-gm' }, settings: { get: (_, key) => settings[key] }, packs: new Map() };
+globalThis.game = { world: { id: 'test-world' }, user: { isGM: true, id: 'test-gm' }, settings: { get: (_, key) => settings[key] }, packs: new Map() };
 let calls = 0;
 let fail = false;
 let authStatus = 0;
@@ -36,6 +36,87 @@ async function until(condition) {
   throw new Error('Timed out in synthetic runtime test');
 }
 try {
+  // Native settings form fixture: no credential in FormData or rendered markup.
+  const hooks = new Map();
+  globalThis.Hooks = { once: (name, fn) => hooks.set(name, fn), on: (name, fn) => hooks.set(name, fn) };
+  globalThis.foundry = {
+    applications: { api: { ApplicationV2: class {}, HandlebarsApplicationMixin: Base => Base } },
+    data: { fields: { StringField: class {} } }
+  };
+  Object.assign(game, { release: { generation: 14 }, system: { id: 'pf2e', version: '8.7.2' } });
+  Object.assign(game.settings, { register() {}, registerMenu() {} });
+  await import('../scripts/main.js');
+  hooks.get('init')();
+  const settingsForm = () => {
+    const form = document.createElement('form');
+    form.innerHTML = `<div class="form-group"><input name="pf2e-spell-highlighter.providerUrl" value="${settings.providerUrl}"></div>
+      <div class="form-group"><input name="pf2e-spell-highlighter.model" value="synthetic"></div>`;
+    document.body.append(form);
+    hooks.get('renderSettingsConfig')({}, form);
+    return form;
+  };
+  let form = settingsForm();
+  let password = form.querySelector('input[type=password]');
+  assert(password && !password.name && !password.value, 'masked, unnamed blank key field');
+  const endpoint = form.elements.namedItem('pf2e-spell-highlighter.providerUrl');
+  endpoint.value = 'https://other.invalid/chat';
+  endpoint.dispatchEvent(new Event('input', { bubbles: true }));
+  password.value = 'synthetic-key';
+  assert(![...new FormData(form).values()].includes(password.value), 'key excluded from native form data');
+  form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  assert(hasProviderKey(endpoint.value) && !hasProviderKey(settings.providerUrl), 'same-submit URL and key bound together');
+  settings.providerUrl = endpoint.value;
+  form.remove();
+  form = settingsForm();
+  password = form.querySelector('input[type=password]');
+  assert(!password.value && !form.outerHTML.includes('synthetic-key'), 'saved key never rendered');
+  form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  assert(hasProviderKey(settings.providerUrl), 'blank save preserves existing key');
+  const editedUrl = form.elements.namedItem('pf2e-spell-highlighter.providerUrl');
+  const testButton = form.querySelector('#psh-test-connection');
+  assert(!testButton.labels.length && testButton.textContent.trim() === 'Test Connection', 'button named by visible text');
+  password.value = 'pending-key';
+  editedUrl.value = 'https://changed.invalid/chat';
+  editedUrl.dispatchEvent(new Event('input', { bubbles: true }));
+  assert(!password.value && form.querySelector('#psh-key-status').textContent.includes('cleared'), 'URL edit clears pending key and explains why');
+  assert(hasProviderKey(settings.providerUrl), 'URL edit preserves stored key until submit');
+  const originalFetch = globalThis.fetch;
+  let tested;
+  globalThis.fetch = async (url, options) => {
+    tested = { url, authorization: options.headers.Authorization };
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content: '[]' } }] });
+  };
+  try {
+    testButton.click();
+    await until(() => testButton.getAttribute('aria-disabled') === 'false');
+    assert(tested?.url === editedUrl.value && !tested.authorization, 'test after URL edit sends neither pending nor stored key');
+  } finally { globalThis.fetch = originalFetch; }
+  password.value = 'another-pending-key';
+  editedUrl.value = 'https://changed-again.invalid/chat';
+  editedUrl.dispatchEvent(new Event('change', { bubbles: true }));
+  assert(!password.value, 'change-only URL event clears pending key');
+  password.value = 'reset-pending-key';
+  form.reset();
+  await Promise.resolve();
+  assert(!password.value && hasProviderKey(settings.providerUrl), 'form reset clears pending key without changing stored key');
+  password.value = 'save-pending-key';
+  editedUrl.value = 'https://save.invalid/chat';
+  editedUrl.dispatchEvent(new Event('input', { bubbles: true }));
+  form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  assert(!hasProviderKey(editedUrl.value) && !hasProviderKey(settings.providerUrl), 'save after URL edit does not transfer pending key');
+  editedUrl.value = settings.providerUrl;
+  editedUrl.dispatchEvent(new Event('input', { bubbles: true }));
+  password.value = 'synthetic-key';
+  form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  password.value = 'synthetic-cancelled';
+  form.remove();
+  form = settingsForm();
+  assert(hasProviderKey(settings.providerUrl), 'closing without submit preserves key');
+  form.querySelector('#psh-clear-key').checked = true;
+  form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  assert(!hasProviderKey(settings.providerUrl), 'clear on submit removes stored key');
+  form.remove();
+  settings.providerUrl = 'https://example.invalid/v1/chat/completions';
   await cache.clear();
   startLiveClock();
   const text = 'Only silver doors open.';

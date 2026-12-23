@@ -1,6 +1,6 @@
 import { spellContent, highlightClauses, clearHighlights } from './content.js';
 import { SpellCache } from './storage.js';
-import { requestClauses, validateProviderConfig, ProviderAuthError } from './provider.js';
+import { requestClauses, validateProviderConfig, validateProviderUrl, validateProviderKey, ProviderAuthError } from './provider.js';
 
 export const ID = 'pf2e-spell-highlighter';
 export const DEFAULT_PROMPT = 'Return a JSON array of sparse, exact verbatim clauses from the spell description containing easily overlooked adjudication rules, limits, exceptions, targets, timing, or interactions. Exclude flavor and routine damage, saves, and conditions. Return [] if none. No explanations, paraphrases, or Markdown.';
@@ -9,13 +9,40 @@ const setting = name => game.settings.get(ID, name);
 export function isDesignatedGM() {
   return Boolean(game.user?.isGM && game.user.id === setting('gmId') && setting('gmId'));
 }
-let sessionKey = '';
-export function setSessionKey(value) { if (isDesignatedGM()) sessionKey = String(value).trim(); }
-export function hasSessionKey() { return isDesignatedGM() && Boolean(sessionKey); }
-export function onProviderUrlChange() { sessionKey = ''; }
+// One browser-local credential per world and GM; never a Foundry setting.
+function keySlot() {
+  requireGM();
+  if (!game.world?.id || !game.user.id) throw new Error('Provider key storage needs a world and GM identity.');
+  return `${ID}.apiKey.${JSON.stringify([game.world.id, game.user.id])}`;
+}
+function readKey(slot) {
+  try { return JSON.parse(localStorage.getItem(slot)); }
+  catch { throw new Error('Browser API key storage is unavailable. Check browser storage permissions.'); }
+}
+function savedKey(url) {
+  if (!isDesignatedGM()) return '';
+  const record = readKey(keySlot());
+  return record?.url === url && typeof record.key === 'string' ? validateProviderKey(record.key) : '';
+}
+export function hasProviderKey(url) { return Boolean(savedKey(url)); }
+export function saveProviderKey(url, value, clear = false) {
+  const slot = keySlot();
+  const key = clear ? '' : validateProviderKey(value);
+  if (key) validateProviderUrl(url);
+  const record = clear || key ? null : readKey(slot);
+  try {
+    if (key) localStorage.setItem(slot, JSON.stringify({ url, key }));
+    else if (clear || (record && record.url !== url)) localStorage.removeItem(slot);
+  } catch { throw new Error('Could not save or clear the browser API key. Check browser storage permissions.'); }
+}
+export async function testProviderConnection(url, model, value, clear = false) {
+  requireGM();
+  const key = clear ? '' : validateProviderKey(value) || savedKey(url);
+  await requestClauses('The target can move only once per turn.', { url, model, key, prompt: DEFAULT_PROMPT });
+  requireGM();
+}
 export function onDesignationChange() {
   if (isDesignatedGM()) return;
-  sessionKey = '';
   recent.clear();
   for (const { root } of rendered.values()) {
     const section = root.deref()?.querySelector(CARD);
@@ -28,7 +55,8 @@ export function refreshMarkerStyles() {
   if (isDesignatedGM()) for (const section of document.querySelectorAll(CARD)) markerStyle(section);
 }
 function providerConfig() {
-  return { url: setting('providerUrl'), model: setting('model'), prompt: setting('prompt'), key: sessionKey };
+  const url = setting('providerUrl');
+  return { url, model: setting('model'), prompt: setting('prompt'), key: savedKey(url) };
 }
 function concurrency() { return Math.min(4, Math.max(1, Math.trunc(Number(setting('concurrency'))) || 1)); }
 
@@ -86,7 +114,7 @@ function obtain(content, config, { force = false, signal, liveCheck } = {}) {
     requireGM();
     if (liveCheck && !await liveCheck()) throw new Error('Automatic request no longer eligible.');
     requireGM();
-    if (config.url !== setting('providerUrl') || config.key !== sessionKey) throw new Error('Provider URL or session key changed. Retry with current settings.');
+    if (config.url !== setting('providerUrl') || config.key !== savedKey(config.url)) throw new Error('Provider URL or API key changed. Retry with current settings.');
     const clauses = await requestClauses(content.text, config, signal);
     signal?.throwIfAborted();
     requireGM();
@@ -242,7 +270,7 @@ export function onRenderMessage(message, root) {
             if (isDesignatedGM() && setting('autoRequest') && Date.now() - lastLiveNotice > 30_000) {
               lastLiveNotice = Date.now();
               globalThis.ui?.notifications?.warn(error instanceof ProviderAuthError
-                ? 'Spell Highlighter: provider denied access. Check the session key in Spell Cache and provider model permissions.'
+                ? 'Spell Highlighter: provider denied access. Check the API key in module settings and provider model permissions.'
                 : 'Spell Highlighter: request unavailable. Check provider settings and Spell Cache. Chat is unchanged.');
             }
             return null;

@@ -4,16 +4,16 @@ const TIMEOUT_MS = 30_000;
 const MAX_RESPONSE_BYTES = 128 * 1024;
 
 export class ProviderAuthError extends Error {
-  constructor() { super('Provider denied access. Check the session key and model permissions.'); }
+  constructor() { super('Provider denied access. Check the API key and model permissions.'); }
 }
 
-export function validateProviderConfig(config) {
-  if (!config || typeof config.url !== 'string' || !config.url.trim()) {
+export function validateProviderUrl(url) {
+  if (typeof url !== 'string' || !url.trim()) {
     throw new Error('Set a provider URL.');
   }
   let endpoint;
   try {
-    endpoint = new URL(config.url);
+    endpoint = new URL(url);
   } catch {
     throw new Error('Enter a valid provider URL.');
   }
@@ -25,12 +25,21 @@ export function validateProviderConfig(config) {
   if (endpoint.username || endpoint.password || endpoint.hash) {
     throw new Error('Provider URL must not contain credentials or a fragment.');
   }
-  if (typeof config.model !== 'string' || !config.model.trim()) throw new Error('Set a provider model.');
-  if (typeof config.prompt !== 'string' || !config.prompt.trim()) throw new Error('Set an extraction prompt.');
-  if (config.key != null && (typeof config.key !== 'string' || /[^\x20-\x7e]/.test(config.key))) {
+  return endpoint.href;
+}
+
+export function validateProviderKey(key) {
+  if (key != null && (typeof key !== 'string' || /[^\x20-\x7e]/.test(key))) {
     throw new Error('Enter a valid provider API key.');
   }
-  return { url: endpoint.href, model: config.model.trim(), key: config.key?.trim() ?? '', prompt: config.prompt };
+  return key?.trim() ?? '';
+}
+
+export function validateProviderConfig(config) {
+  const url = validateProviderUrl(config?.url);
+  if (typeof config.model !== 'string' || !config.model.trim()) throw new Error('Set a provider model.');
+  if (typeof config.prompt !== 'string' || !config.prompt.trim()) throw new Error('Set an extraction prompt.');
+  return { url, model: config.model.trim(), key: validateProviderKey(config.key), prompt: config.prompt };
 }
 
 async function readBody(response) {

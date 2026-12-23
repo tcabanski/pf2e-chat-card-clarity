@@ -87,7 +87,45 @@
   margin: 0;
 }
 
+#psh-test-connection:is(:hover,:focus-visible) {
+  color: white;
+  background: #903d2b;
+}
+
+@media (max-width: 700px) {
+  .form-group.psh-setting {
+    flex-flow: column nowrap;
+    align-items: stretch;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .psh-setting > label,
+  .psh-setting > .form-fields,
+  .psh-setting > .hint {
+    flex: 0 1 auto;
+    width: 100%;
+    min-width: 0;
+  }
+  .psh-setting :is(input, select, button) {
+    min-width: 0;
+    max-width: 100%;
+    min-height: 44px;
+  }
+  .psh-setting input:is([type="text"], [type="password"]),
+  .psh-setting button {
+    width: 100%;
+  }
+  .psh-setting button {
+    height: auto;
+    white-space: normal;
+  }
+  .psh-setting input[type="checkbox"] {
+    min-width: 44px;
+  }
+}
+
 @media (pointer: coarse) {
+  .psh-setting :is(input, select, button),
   .psh-cache-content button,
   .psh-cache-content input {
     min-height: 44px;

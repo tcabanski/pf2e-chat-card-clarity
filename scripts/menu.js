@@ -1,4 +1,4 @@
-import { cache, isDesignatedGM, processCompendium, saveImport, clearCache, setSessionKey, hasSessionKey } from "./runtime.js";
+import { cache, isDesignatedGM, processCompendium, saveImport, clearCache } from "./runtime.js";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 
@@ -16,9 +16,7 @@ export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
       },
       clear() { return this.#clear(); },
       export() { return this.#export(); },
-      import() { return this.#import(); },
-      saveKey() { return this.#saveKey(); },
-      forgetKey() { return this.#saveKey(true); }
+      import() { return this.#import(); }
     }
   };
 
@@ -29,7 +27,7 @@ export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
   #busy = false;
   #controller;
   #progress = {};
-  #status = { key: "", process: "No compendium run in this window yet.", files: "" };
+  #status = { process: "No compendium run in this window yet.", files: "" };
 
   async _prepareContext() {
     return {
@@ -45,8 +43,6 @@ export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
 
   async _preClose(options) {
     this.#cancel();
-    const input = this.element?.querySelector("[data-key]");
-    if (input) input.value = "";
     await super._preClose(options);
   }
 
@@ -54,17 +50,11 @@ export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
     const root = this.element;
     if (!root?.isConnected) return;
     const allowed = isDesignatedGM();
-    const keyed = allowed && hasSessionKey();
     const update = (name, value) => {
       const node = root.querySelector(`[data-value="${name}"]`);
       if (node && node.textContent !== String(value)) node.textContent = value;
     };
-    if (!allowed) {
-      update("count", "—");
-      const input = root.querySelector("[data-key]");
-      if (input) input.value = "";
-    }
-    update("key", keyed ? "Session key set." : "No session key set.");
+    if (!allowed) update("count", "—");
     for (const [area, status] of Object.entries(this.#status)) {
       update(`${area}-status`, allowed ? status : "Only the designated GM can manage this cache. Reopen this menu after changing designation.");
     }
@@ -72,7 +62,7 @@ export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
       update(name, allowed ? (this.#progress[name] ?? "—") : "—");
     }
     for (const control of root.querySelectorAll("[data-idle]")) {
-      control.disabled = !allowed || this.#busy || (control.hasAttribute("data-needs-key") && !keyed);
+      control.disabled = !allowed || this.#busy;
     }
     const cancel = root.querySelector('[data-action="cancel"]');
     if (cancel) cancel.disabled = !allowed || !this.#controller || this.#controller.signal.aborted;
@@ -114,7 +104,7 @@ export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   #process(force) {
-    return this.#run("process", `Processing stopped with an error. Check the provider, session key, and connection, then retry. ${force ? "Rerun Force reprocess in this session to resume pending work." : "Normal processing resumes pending work."}`, async () => {
+    return this.#run("process", `Processing stopped with an error. Check the provider, API key in module settings, and connection, then retry. ${force ? "Rerun Force reprocess in this session to resume pending work." : "Normal processing resumes pending work."}`, async () => {
       const confirmed = await this.#confirm(
         force ? "Force reprocess all spells?" : "Process compendium?",
         `<p>${force ? "This sends even already cached spells for reprocessing and may replace their cached results. If interrupted, rerun Force reprocess with unchanged provider settings in this page session to resume. After reload, force starts over." : "This processes missing or changed spells and retries uncached failures; current cache entries are skipped."}</p><p>Spell descriptions will be sent to the configured AI provider. Requests may consume paid API credits. Confirm you have permission to share this content.</p>`,
@@ -136,7 +126,7 @@ export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
           }
         }) ?? this.#progress;
         if (controller.signal.aborted || this.#progress.failed || this.#progress.pending) {
-          const outcome = this.#progress.authFailed ? "Provider denied access. Check the session key and model permissions."
+          const outcome = this.#progress.authFailed ? "Provider denied access. Check the API key in module settings and model permissions."
             : controller.signal.aborted ? "Run cancelled." : "Run ended with unfinished spells.";
           this.#status.process = `${outcome} ${force ? "Run Force reprocess again in this session to resume; normal processing skips cached results." : "Run Process compendium again to resume or retry."}`;
         } else this.#status.process = "Compendium run complete.";
@@ -154,20 +144,6 @@ export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
     this.#controller.abort();
     this.#status.process = "Cancelling… Waiting for processing to stop.";
     this.#refresh();
-  }
-
-  #saveKey(forget = false) {
-    return this.#run("key", "Could not update the session key. Try again.", async () => {
-      const input = this.element.querySelector("[data-key]");
-      const value = forget ? "" : input.value.trim();
-      input.value = "";
-      if (!forget && !value) {
-        this.#status.key = "Enter an API key, then save it for this session.";
-        return;
-      }
-      await setSessionKey(value);
-      this.#status.key = "";
-    });
   }
 
   #clear() {
