@@ -83,14 +83,12 @@
   margin: 0;
 }
 
-#psh-test-connection:is(:hover,:focus-visible),
-.psh-setting[data-psh-prompt-reset] button:is(:hover,:focus-visible) {
+#psh-test-connection:is(:hover,:focus-visible) {
   color: white;
   background: #903d2b;
 }
 
-.psh-setting :is(input, textarea):focus-visible,
-.psh-setting[data-psh-prompt-reset] button:focus-visible {
+.psh-setting :is(input, textarea):focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 2px;
 }
@@ -115,20 +113,18 @@
   font-size: 14px;
 }
 
-.psh-setting[data-psh-prompt-reset],
-.psh-setting:has(textarea[name$=".summaryPrompt"]) {
+.psh-setting[data-psh-prompt] {
   flex-flow: column nowrap;
   align-items: stretch;
 }
 
-.psh-setting[data-psh-prompt-reset] > :is(.form-fields, .hint),
-.psh-setting:has(textarea[name$=".summaryPrompt"]) > :is(label, .form-fields, .hint) {
+.psh-setting[data-psh-prompt] > :is(label, .form-fields, .hint) {
   width: 100%;
   min-width: 0;
   flex: 0 1 auto;
 }
 
-.psh-setting textarea[name$=".summaryPrompt"] {
+.psh-setting[data-psh-prompt] textarea {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
@@ -139,18 +135,51 @@
   overflow-wrap: anywhere;
 }
 
-.psh-setting[data-psh-prompt-reset] button {
+.psh-setting[data-psh-prompt] .form-fields {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.psh-setting .psh-prompt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.psh-setting .psh-prompt-toggle {
+  display: flex;
+  flex: 1 1 12rem;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
   min-height: 44px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.psh-setting .psh-prompt-actions button {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 0;
   max-width: 100%;
+  min-height: 44px;
   height: auto;
   white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.psh-setting .psh-prompt-actions button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
 }
 
 @media (max-width: 700px) {
   .psh-setting range-picker input[type="number"] {
     font-size: 16px;
   }
-  .psh-setting:has(textarea[name$=".summaryPrompt"]) textarea[name$=".summaryPrompt"] {
+  .psh-setting[data-psh-prompt] textarea {
     font-size: 16px;
   }
   .form-group.psh-setting {
@@ -181,6 +210,31 @@
   }
   .psh-setting input[type="checkbox"] {
     min-width: 44px;
+  }
+}
+
+@media (max-width: 520px) {
+  #settings-config:has(section.tab.active[data-tab="pf2e-chat-card-clarity"] [data-psh-prompt]) > .window-content {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  #settings-config:has(section.tab.active[data-tab="pf2e-chat-card-clarity"] [data-psh-prompt]) > .window-content > aside.flexcol {
+    flex: 0 0 auto;
+    width: 100%;
+    max-width: none;
+    min-height: 0;
+    max-height: min(25vh, 8rem);
+    overflow: auto;
+  }
+  #settings-config:has(section.tab.active[data-tab="pf2e-chat-card-clarity"] [data-psh-prompt]) > .window-content > .main.flexcol {
+    flex: 1;
+    width: 100%;
+    min-width: 0;
+    min-height: 0;
+  }
+  #settings-config:has(section.tab.active[data-tab="pf2e-chat-card-clarity"] [data-psh-prompt]) .main > .categories {
+    min-width: 0;
+    min-height: 0;
   }
 }
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ID, RequestQueue, isNewMessage, isDesignatedGM, saveProviderKey, hasProviderKey, testProviderConnection, processCompendium, clearCache, saveImport } from '../scripts/runtime.js';
+import { ID, RequestQueue, isNewMessage, isDesignatedGM, saveProviderKey, hasProviderKey, testProviderConnection, processCompendium, clearCache, saveImport, summaryPrompt, summaryPromptOverride } from '../scripts/runtime.js';
 
 function deferred() {
   let resolve;
@@ -193,8 +193,11 @@ test('Foundry settings and hooks register only on supported version, with opt-in
     assert.equal(on.has('renderSettingsConfig'), true);
     for (const name of ['summaryMode', 'prompt', 'color', 'opacity']) assert.equal(settings.has(name), false);
     assert.equal(settings.get('summaryPrompt').scope, 'client');
-    assert.equal(settings.get('summaryPrompt').name, 'Summary prompt');
-    assert.match(settings.get('summaryPrompt').default, /PF2e GM combat reference card/);
+    assert.equal(settings.get('summaryPrompt').config, false);
+    assert.equal(settings.get('summaryPrompt').default, '');
+    assert.equal(settings.get('summaryPromptOverride').scope, 'client');
+    assert.equal(settings.get('summaryPromptOverride').name, 'Summary prompt');
+    assert.equal(settings.get('summaryPromptOverride').default, 'legacy');
     for (const [name, value] of [['requestTimeout', 60], ['retryOnce', true], ['debugLogging', false]]) {
       assert.equal(settings.get(name).default, value);
       assert.equal(settings.get(name).scope, 'client');
@@ -214,4 +217,30 @@ test('Foundry settings and hooks register only on supported version, with opt-in
     delete globalThis.Hooks;
     delete globalThis.foundry;
   }
+});
+
+
+test('legacy prompt classification and explicit snapshots across versions', t => {
+  const settings = { summaryPromptOverride: 'legacy' };
+  globalThis.game = { settings: { get: (_, key) => settings[key] } };
+  t.after(() => { delete globalThis.game; });
+  const defaults = ['new default', 'next default'];
+  const legacy = [undefined, '', ' \n ',
+    `Write a PF2e GM combat reference card in terse stat-block fragments, not full sentences. Completeness and accuracy first, scanability second, brevity third. Use plain mechanical labels (Damage, Chain, Limits, Ends), semicolons, ft., Fort, Ref, Will and compact heightening notation (+1d12). Combine related facts; omit flavor and decorative ability names. Never repeat section.title or other headers already shown, including Heightened (+1); give only the mechanics under them. Separate save outcomes, restrictions, triggers, termination and heightening. Keep ALL traits and every mechanical exception with the effect it qualifies. Before returning, check every source section for missing mechanics.`,
+    `Write a PF2e GM combat reference card in terse stat-block fragments, not full sentences. Completeness and accuracy first, scanability second, brevity third. Use plain mechanical labels (Damage, Chain, Limits, Ends), semicolons, ft., Fort, Ref, Will and compact heightening notation (+1d12). Combine related facts; omit flavor and decorative ability names. Never invent a Form: label for choice descriptions. Never repeat section.title or other headers already shown, including Heightened (+1); give only the mechanics under them. Separate save outcomes, restrictions, triggers, termination and heightening. Keep ALL traits and every mechanical exception with the effect it qualifies. Before returning, check every source section for missing mechanics.`,
+  ];
+  for (const old of legacy) {
+    settings.summaryPrompt = old;
+    assert.equal(summaryPromptOverride(), '');
+    for (const current of defaults) assert.equal(summaryPrompt(current), current);
+  }
+  for (const custom of ['legacy', 'Custom style\nWith punctuation: "yes".', defaults[0], legacy.at(-1) + ' ']) {
+    settings.summaryPrompt = custom;
+    assert.equal(summaryPromptOverride(), custom);
+    for (const current of defaults) assert.equal(summaryPrompt(current), custom);
+  }
+  settings.summaryPromptOverride = JSON.stringify(legacy.at(-1));
+  for (const current of defaults) assert.equal(summaryPrompt(current), legacy.at(-1));
+  settings.summaryPromptOverride = '';
+  for (const current of defaults) assert.equal(summaryPrompt(current), current);
 });

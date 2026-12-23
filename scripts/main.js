@@ -1,4 +1,4 @@
-import { ID, onCreateMessage, onRenderMessage, startLiveClock, onDesignationChange, onSummaryPromptChange, hasProviderKey, saveProviderKey, testProviderConnection } from './runtime.js';
+import { ID, onCreateMessage, onRenderMessage, startLiveClock, onDesignationChange, onSummaryPromptChange, summaryPromptOverride, hasProviderKey, saveProviderKey, testProviderConnection } from './runtime.js';
 import { CacheMenu } from './menu.js';
 import { DEFAULT_SUMMARY_PROMPT } from './summary.js';
 import { safeReason } from './provider.js';
@@ -10,56 +10,93 @@ function supported() {
 function safely(callback) {
   return (...args) => { try { callback(...args); } catch { /* An unavailable item/card is not a chat error. */ } };
 }
-function renderPromptReset(html, field) {
-  let prompt = field('summaryPrompt');
-  if (prompt?.matches('input')) {
-    const textarea = document.createElement('textarea');
-    for (const { name, value } of prompt.attributes) {
-      if (name !== 'type' && name !== 'value') textarea.setAttribute(name, value);
-    }
-    textarea.rows = 6;
-    // Text inputs strip newlines; recover the saved multiline text.
-    textarea.defaultValue = game.settings.get(ID, 'summaryPrompt') ?? prompt.defaultValue;
-    textarea.value = textarea.defaultValue;
-    prompt.replaceWith(textarea);
-    prompt = textarea;
-  }
-  const anchor = prompt?.closest('.form-group');
-  if (!anchor || html.querySelector('[data-psh-prompt-reset]')) return;
-  anchor.insertAdjacentHTML('afterend', `
-    <div class="form-group psh-setting" data-psh-prompt-reset>
-      <div class="form-fields"><button class="secondary" type="button" aria-describedby="psh-prompt-reset-status">Reset prompt</button></div>
-      <p class="hint" id="psh-prompt-reset-status" role="status"></p>
+function renderPromptOverride(field) {
+  const saved = field('summaryPromptOverride');
+  const group = saved?.closest('.form-group');
+  if (!group || group.hasAttribute('data-psh-prompt')) return;
+  group.setAttribute('data-psh-prompt', '');
+  const prompt = document.createElement('textarea');
+  prompt.id = saved.id || 'psh-summary-prompt';
+  prompt.rows = 6;
+  prompt.setAttribute('aria-describedby', 'psh-prompt-status');
+  group.querySelector('label').htmlFor = prompt.id;
+  const value = document.createElement('input');
+  value.type = 'hidden';
+  value.name = saved.name;
+  saved.replaceWith(prompt, value);
+  prompt.insertAdjacentHTML('beforebegin', `
+    <div class="psh-prompt-actions">
+      <label class="psh-prompt-toggle"><input type="checkbox" id="psh-prompt-override" aria-describedby="psh-prompt-status"> Override default prompt</label>
+      <button type="button" class="secondary" id="psh-prompt-reset" aria-describedby="psh-prompt-status">Reset to default</button>
     </div>`);
-  const group = anchor.nextElementSibling;
-  const button = group.querySelector('button');
-  const status = group.querySelector('[role="status"]');
-  let draft;
-  const resetLabel = () => {
-    draft = undefined;
-    if (button.textContent !== 'Reset prompt') button.textContent = 'Reset prompt';
-    const hint = 'Restores the module default. Save Changes to apply.';
-    if (status.textContent !== hint) status.textContent = hint;
+  const toggle = group.querySelector('#psh-prompt-override');
+  const reset = group.querySelector('#psh-prompt-reset');
+  const status = document.createElement('p');
+  status.className = 'hint';
+  status.id = 'psh-prompt-status';
+  status.setAttribute('role', 'status');
+  group.append(status);
+  const initial = summaryPromptOverride();
+  toggle.defaultChecked = toggle.checked = Boolean(initial);
+  prompt.defaultValue = initial || DEFAULT_SUMMARY_PROMPT;
+  let draft = prompt.defaultValue, pendingRestore = false;
+  const sync = () => {
+    reset.disabled = !toggle.checked;
+    prompt.readOnly = !toggle.checked;
+    prompt.required = toggle.checked;
+    const blank = toggle.checked && !prompt.value.trim();
+    prompt.setCustomValidity(blank ? 'Enter a summary prompt or reset to default.' : '');
+    if (blank) prompt.setAttribute('aria-invalid', 'true');
+    else prompt.removeAttribute('aria-invalid');
+    value.value = toggle.checked ? JSON.stringify(prompt.value) : '';
+    const message = blank ? prompt.validationMessage : toggle.checked
+      ? 'Once saved, this prompt stays fixed across updates.'
+      : pendingRestore ? 'Save to follow defaults. Recheck before saving to restore your draft.' : 'Follows module defaults across updates.';
+    if (status.textContent !== message) status.textContent = message;
   };
-  resetLabel();
-  prompt.addEventListener('input', resetLabel);
-  prompt.addEventListener('change', resetLabel);
-  prompt.closest('form')?.addEventListener('reset', resetLabel);
-  button.addEventListener('click', () => {
+  const changeOverride = () => {
     if (!game.user?.isGM) return;
-    if (draft !== undefined) {
-      prompt.value = draft;
-      resetLabel();
-      status.textContent = 'Previous draft restored. Save Changes to apply.';
-    } else if (prompt.value === DEFAULT_SUMMARY_PROMPT) {
-      status.textContent = 'Prompt already matches the module default. Save Changes to apply.';
-    } else {
+    if (!toggle.checked && !prompt.readOnly) {
       draft = prompt.value;
-      prompt.value = DEFAULT_SUMMARY_PROMPT;
-      button.textContent = 'Undo reset';
-      status.textContent = 'Prompt reset to default. Save Changes to apply.';
+      pendingRestore = true;
     }
+    prompt.value = toggle.checked ? draft : DEFAULT_SUMMARY_PROMPT;
+    sync();
+  };
+  sync();
+  toggle.addEventListener('change', changeOverride);
+  reset.addEventListener('click', () => {
+    if (!game.user?.isGM || reset.disabled) return;
+    toggle.checked = false;
+    changeOverride();
+    toggle.focus();
   });
+  // Foundry Reset Defaults changes the named input to the legacy migration marker.
+  value.addEventListener('change', () => {
+    if (!game.user?.isGM || value.value !== 'legacy') return;
+    toggle.checked = false;
+    changeOverride();
+  });
+  prompt.addEventListener('input', sync);
+  prompt.addEventListener('change', sync);
+  const form = group.closest('form');
+  form?.addEventListener('reset', event => {
+    queueMicrotask(() => {
+      if (event.defaultPrevented) return;
+      draft = prompt.defaultValue;
+      pendingRestore = false;
+      sync();
+    });
+  });
+  form?.addEventListener('submit', event => {
+    if (!form.contains(group)) return;
+    if (game.user?.isGM) {
+      sync();
+      if (prompt.reportValidity()) return;
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, { capture: true });
 }
 
 // SettingsConfig renders its native form groups together. Keep both credential
@@ -71,14 +108,13 @@ function renderProviderSettings(app, html) {
   const field = name => html.querySelector(`[name="${ID}.${name}"]`);
   const url = field('providerUrl'), model = field('model');
   if (!game.user?.isGM) {
-    for (const name of ['summaryPrompt', 'requestTimeout', 'debugLogging', 'retryOnce']) field(name)?.closest('.form-group')?.remove();
-    html.querySelector('[data-psh-prompt-reset]')?.remove();
+    for (const name of ['summaryPromptOverride', 'requestTimeout', 'debugLogging', 'retryOnce']) field(name)?.closest('.form-group')?.remove();
     // Keep client settings registered, but omit these fields from player forms.
     url?.closest('.form-group')?.remove();
     model?.closest('.form-group')?.remove();
     return;
   }
-  renderPromptReset(html, field);
+  renderPromptOverride(field);
   const anchor = model?.closest('.form-group');
   const form = model?.closest('form');
   if (!url || !anchor || !form || form.querySelector('[data-psh-credentials]')) return;
@@ -202,9 +238,10 @@ Hooks.once('init', () => {
       ['', 'Disabled'], ...(game.users?.filter(user => user.isGM).map(user => [user.id, user.name]) ?? [])
     ]) })
   });
-  register('summaryPrompt', {
-    name: 'Summary prompt', hint: 'Summary style only; rules safeguards always apply. Blank uses default. Regenerate with Process compendium or the next eligible new cast; saving makes no requests.',
-    type: String, default: DEFAULT_SUMMARY_PROMPT, onChange: safely(onSummaryPromptChange)
+  register('summaryPrompt', { config: false, type: String, default: '' });
+  register('summaryPromptOverride', {
+    name: 'Summary prompt', hint: 'Summary style only; rules safeguards always apply. Changed prompts need matching summaries; saving makes no requests.',
+    type: String, default: 'legacy', onChange: safely(onSummaryPromptChange)
   });
   register('autoRequest', {
     name: 'Request AI results for new spells', hint: 'Off by default. The designated GM sends new, uncached spell descriptions to the provider. May cost money.',

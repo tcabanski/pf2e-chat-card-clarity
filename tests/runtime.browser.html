@@ -4,11 +4,11 @@
 <link rel="stylesheet" href="../styles/highlighter.css">
 <pre id="result">RUNNING</pre>
 <script type="module">
-import { cache, startLiveClock, onCreateMessage, onRenderMessage, processCompendium, hasProviderKey, clearCache, saveImport, onDesignationChange, onSummaryPromptChange } from '../scripts/runtime.js';
+import { cache, startLiveClock, onCreateMessage, onRenderMessage, processCompendium, hasProviderKey, clearCache, saveImport, onDesignationChange, onSummaryPromptChange, summaryPrompt } from '../scripts/runtime.js';
 import { spellContent } from '../scripts/content.js';
 import { showSummary, clearSummary, DEFAULT_SUMMARY_PROMPT, effectiveSummaryPrompt } from '../scripts/summary.js';
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
-const settings = { gmId: 'test-gm', autoRequest: true, providerUrl: 'https://example.invalid/v1/chat/completions', model: 'synthetic', summaryPrompt: DEFAULT_SUMMARY_PROMPT, concurrency: 2, retryOnce: false, requestTimeout: 60, debugLogging: false };
+const settings = { gmId: 'test-gm', autoRequest: true, providerUrl: 'https://example.invalid/v1/chat/completions', model: 'synthetic', summaryPrompt: DEFAULT_SUMMARY_PROMPT, summaryPromptOverride: 'legacy', concurrency: 2, retryOnce: false, requestTimeout: 60, debugLogging: false };
 globalThis.game = { world: { id: 'test-world' }, user: { isGM: true, id: 'test-gm' }, settings: { get: (_, key) => settings[key] }, packs: new Map() };
 const structured = (sections, bullets) => ({ sections: sections.map(({ id, text }) => ({ id, bullets: bullets ?? [text] })) });
 const requestData = options => JSON.parse(JSON.parse(options.body).messages[1].content);
@@ -54,7 +54,7 @@ try {
   Object.assign(game.settings, { register(_, key, options) { registered.set(key, options); }, registerMenu() {}, set() { writes++; } });
   await import('../scripts/main.js');
   hooks.get('init')();
-  assert(registered.has('summaryPrompt') && !registered.has('prompt') && !registered.has('summaryMode'), 'only summary prompt registered');
+  assert(registered.get('summaryPrompt').config === false && registered.has('summaryPromptOverride') && !registered.has('prompt') && !registered.has('summaryMode'), 'only summary prompt registered');
   const { CacheMenu } = await import('../scripts/menu.js');
   const menu = new CacheMenu();
   menu.element = document.createElement('section');
@@ -68,11 +68,11 @@ try {
     form.innerHTML = `<div class="form-group"><select name="pf2e-chat-card-clarity.gmId"><option value="">Disabled</option><option value="test-gm">Test GM</option><option value="other-gm">Other GM</option></select></div>
       <div class="form-group"><input name="pf2e-chat-card-clarity.providerUrl" value="${settings.providerUrl}"></div>
       <div class="form-group"><input name="pf2e-chat-card-clarity.model" value="${settings.model}"></div>`;
-    form.insertAdjacentHTML('beforeend', '<div class="form-group"><label for="summary-prompt">Summary prompt</label><div class="form-fields"><input id="summary-prompt" name="pf2e-chat-card-clarity.summaryPrompt"></div></div>');
+    form.insertAdjacentHTML('beforeend', '<div class="form-group"><label for="summary-prompt">Summary prompt</label><div class="form-fields"><input id="summary-prompt" name="pf2e-chat-card-clarity.summaryPromptOverride"></div></div>');
     for (const [name, type] of [['requestTimeout', 'range'], ['retryOnce', 'checkbox'], ['debugLogging', 'checkbox']]) {
       form.insertAdjacentHTML('beforeend', `<div class="form-group"><label for="${name}">${name}</label><div class="form-fields"><input id="${name}" name="pf2e-chat-card-clarity.${name}" type="${type}" min="5" max="180" value="60"></div></div>`);
     }
-    form.querySelector('#summary-prompt').defaultValue = settings.summaryPrompt ?? DEFAULT_SUMMARY_PROMPT;
+    form.querySelector('#summary-prompt').defaultValue = settings.summaryPromptOverride;
     form.elements.namedItem('pf2e-chat-card-clarity.gmId').value = settings.gmId;
     document.body.append(form);
     hooks.get('renderSettingsConfig')({}, form);
@@ -81,16 +81,24 @@ try {
   settings.gmId = '';
   game.user.isGM = false;
   let form = settingsForm();
-  assert(!form.querySelector('input[type=password], #psh-clear-key, #psh-test-connection, [name$=".providerUrl"], [name$=".model"], [name$=".summaryMode"], [name$=".summaryPrompt"], [name$=".requestTimeout"], [name$=".retryOnce"], [name$=".debugLogging"], [data-psh-prompt-reset]'), 'player has no provider, summary or prompt reset controls');
+  assert(!form.querySelector('input[type=password], #psh-clear-key, #psh-test-connection, [name$=".providerUrl"], [name$=".model"], [name$=".summaryMode"], [name$=".summaryPromptOverride"], [name$=".requestTimeout"], [name$=".retryOnce"], [name$=".debugLogging"], [data-psh-prompt]'), 'player has no provider or prompt controls');
   form.remove();
   game.user.isGM = true;
   form = settingsForm();
   const prompt = form.querySelector('#summary-prompt');
-  assert(prompt instanceof HTMLTextAreaElement && prompt.value === DEFAULT_SUMMARY_PROMPT && prompt.labels.length === 1, 'GM receives labeled editable default textarea');
+  const togglePrompt = form.querySelector('#psh-prompt-override');
+  const resetPrompt = form.querySelector('#psh-prompt-reset');
+  assert(resetPrompt.type === 'button' && resetPrompt.classList.contains('secondary') && resetPrompt.textContent.trim() === 'Reset to default' && resetPrompt.disabled && resetPrompt.getBoundingClientRect().height >= 44, 'visible secondary reset disabled while following defaults');
+  const promptName = 'pf2e-chat-card-clarity.summaryPromptOverride';
+  const submittedPrompt = () => new FormData(form).get(promptName);
+  assert(prompt instanceof HTMLTextAreaElement && prompt.value === DEFAULT_SUMMARY_PROMPT && prompt.labels.length === 1 && prompt.readOnly && !togglePrompt.checked, 'GM receives labeled read-only default textarea');
   prompt.focus();
   assert(document.activeElement === prompt, 'prompt keyboard focus');
-  prompt.value = 'Custom style\nUse fragments';
-  assert(new FormData(form).get(prompt.name) === prompt.value, 'native form preserves multiline prompt');
+  assert(submittedPrompt() === '', 'unrelated native save follows future defaults');
+  togglePrompt.click();
+  assert(!prompt.readOnly && !resetPrompt.disabled && JSON.parse(submittedPrompt()) === DEFAULT_SUMMARY_PROMPT, 'untouched opt-in submits exact snapshot and enables reset');
+  togglePrompt.click();
+  assert(resetPrompt.disabled, 'following defaults disables reset again');
   for (const width of [320, 1280]) {
     form.style.width = `${width}px`;
     assert(prompt.scrollWidth <= prompt.clientWidth && prompt.getBoundingClientRect().width <= width, 'prompt fits narrow and wide form');
@@ -121,61 +129,69 @@ try {
     designation.dispatchEvent(new Event('change', { bubbles: true }));
     assert(!password.disabled && !clearKey.disabled && !connection.disabled && password.value === 'synthetic-key', 'designation does not gate or reset provider controls');
   };
-  const reset = form.querySelector('[data-psh-prompt-reset] button');
-  const resetGroup = reset.closest('.form-group');
-  const resetStatus = resetGroup.querySelector('[role="status"]');
-  assert(reset.type === 'button' && !reset.name && reset.classList.contains('secondary'), 'native secondary reset');
-  assert(prompt.closest('.form-group').nextElementSibling === resetGroup, 'reset directly follows prompt');
+  const status = form.querySelector('#psh-prompt-status');
+  assert(togglePrompt.type === 'checkbox' && !togglePrompt.name && togglePrompt.labels[0].textContent.trim() === 'Override default prompt', 'one labeled native checkbox');
   let submits = 0;
   const watchSubmit = event => { submits++; event.preventDefault(); };
   form.addEventListener('submit', watchSubmit);
   const beforeCache = JSON.stringify(await cache.exportData());
   const beforeCalls = calls;
-  const pendingValues = () => JSON.stringify([...new FormData(form)].filter(([name]) => name !== prompt.name));
+  const pendingValues = () => JSON.stringify([...new FormData(form)].filter(([name]) => name !== promptName));
   const beforeLocal = JSON.stringify(localStorage);
   for (const clear of [false, true]) {
     const beforeSettings = JSON.stringify(settings);
     clearKey.checked = clear;
     const otherValues = pendingValues();
-    const draft = '  Custom style\n\nUse fragments  ';
+    const draft = '  Custom style\n\nUse fragments: "yes" & [rules].  ';
+    togglePrompt.click();
     prompt.value = draft;
-    reset.focus();
-    reset.click();
-    assert(prompt.value === DEFAULT_SUMMARY_PROMPT && reset.textContent === 'Undo reset', 'exact default restored');
-    const resetData = new FormData(form);
-    assert(resetData.get(prompt.name) === DEFAULT_SUMMARY_PROMPT, 'native save would submit exact default');
-    assert(resetStatus.textContent.includes('Save Changes') && document.activeElement === reset, 'inline feedback and focus after reset');
+    prompt.dispatchEvent(new Event('input', { bubbles: true }));
+    assert(JSON.parse(submittedPrompt()) === draft, 'free text preserved in native form');
+    const announcements = new MutationObserver(() => {});
+    announcements.observe(status, { childList: true, characterData: true, subtree: true });
+    prompt.value += '!';
+    prompt.dispatchEvent(new Event('input', { bubbles: true }));
+    prompt.value = draft;
+    prompt.dispatchEvent(new Event('input', { bubbles: true }));
+    prompt.dispatchEvent(new Event('change', { bubbles: true }));
+    assert(!announcements.takeRecords().length, 'unchanged prompt status is not announced again');
+    announcements.disconnect();
+    togglePrompt.focus();
+    togglePrompt.click();
+    assert(prompt.readOnly && prompt.value === DEFAULT_SUMMARY_PROMPT && submittedPrompt() === '' && status.textContent.includes('Recheck'), 'uncheck follows default, offers undo');
     hooks.get('renderSettingsConfig')({}, form);
-    assert(form.querySelectorAll('[data-psh-prompt-reset]').length === 1 && form.querySelector('[data-psh-prompt-reset] button') === reset, 'same render keeps reset and undo');
-    reset.click();
-    assert(prompt.value === draft && reset.textContent === 'Reset prompt' && document.activeElement === reset, 'undo restores exact multiline drafts and focus');
-    {
-      const edited = prompt;
-      reset.click();
-      edited.value = 'New draft\nWith edit';
-      edited.dispatchEvent(new Event('input', { bubbles: true }));
-      assert(reset.textContent === 'Reset prompt', 'editing prompt invalidates undo');
-      const latest = prompt.value;
-      reset.click();
-      reset.click();
-      assert(prompt.value === latest, 'reset again undoes to latest drafts only');
-    }
-    prompt.value = DEFAULT_SUMMARY_PROMPT;
-    reset.click();
-    assert(reset.textContent === 'Reset prompt' && resetStatus.textContent.includes('already'), 'already-default feedback without undo');
+    assert(form.querySelectorAll('#psh-prompt-override').length === 1 && form.querySelector('#psh-prompt-override') === togglePrompt, 'same render retains draft and single control');
+    togglePrompt.click();
+    assert(prompt.value === draft && document.activeElement === togglePrompt, 'recheck restores exact draft and focus');
+    resetPrompt.focus();
+    resetPrompt.click();
+    assert(!togglePrompt.checked && prompt.readOnly && prompt.value === DEFAULT_SUMMARY_PROMPT && submittedPrompt() === '' && resetPrompt.disabled && document.activeElement === togglePrompt && status.textContent.includes('Recheck before saving'), 'reset follows defaults, disables itself and restores toggle focus');
+    togglePrompt.click();
+    assert(prompt.value === draft && !resetPrompt.disabled, 'recheck undoes reset before save');
+    prompt.value = '  \n ';
+    prompt.dispatchEvent(new Event('input', { bubbles: true }));
+    assert(!form.checkValidity() && prompt.getAttribute('aria-invalid') === 'true' && status.textContent.includes('Enter'), 'blank custom invalid and explained inline');
+    assert(!resetPrompt.disabled, 'invalid draft still allows reset');
+    resetPrompt.click();
+    assert(form.checkValidity() && submittedPrompt() === '' && resetPrompt.disabled, 'blank override can return to default');
+    togglePrompt.click();
+    const namedPrompt = form.elements.namedItem(promptName);
+    namedPrompt.value = registered.get('summaryPromptOverride').default;
+    namedPrompt.dispatchEvent(new Event('change', { bubbles: true }));
+    assert(!togglePrompt.checked && prompt.readOnly && prompt.value === DEFAULT_SUMMARY_PROMPT && form.checkValidity() && submittedPrompt() === '' && resetPrompt.disabled, 'global Reset Defaults named input change restores automatic mode');
     assert(pendingValues() === otherValues && password.value === 'synthetic-key' && clearKey.checked === clear, 'all other pending values untouched');
     assert(JSON.stringify(settings) === beforeSettings, 'saved settings untouched');
   }
   for (const width of [320, 390, 1280]) {
     form.style.width = `${width}px`;
-    for (const control of [prompt, reset, resetStatus]) {
-      assert(control.getBoundingClientRect().width <= width && control.scrollWidth <= control.clientWidth, 'reset group fits narrow and wide forms');
+    for (const control of [prompt, togglePrompt.labels[0], status]) {
+      assert(control.getBoundingClientRect().width <= width && control.scrollWidth <= control.clientWidth, 'prompt group fits narrow and wide forms');
     }
-    assert(reset.getBoundingClientRect().height >= 44 && getComputedStyle(reset).outlineStyle === 'solid', 'reset touch target and visible keyboard focus');
   }
+  assert(togglePrompt.labels[0].getBoundingClientRect().height >= 44 && getComputedStyle(togglePrompt).outlineStyle === 'solid', 'checkbox touch target and visible keyboard focus');
   form.style.width = '';
   clearKey.checked = false;
-  assert(!submits && !writes && calls === beforeCalls && JSON.stringify(localStorage) === beforeLocal && JSON.stringify(await cache.exportData()) === beforeCache, 'reset and undo never submit, write settings, credentials or cache, or request');
+  assert(!submits && !writes && calls === beforeCalls && JSON.stringify(localStorage) === beforeLocal && JSON.stringify(await cache.exportData()) === beforeCache, 'toggles never submit, write settings, credentials or cache, or request');
   form.removeEventListener('submit', watchSubmit);
   selectGM('other-gm');
   const liveFetch = globalThis.fetch;
@@ -185,15 +201,20 @@ try {
     return reply(structured(requestData(options).sections));
   };
   try {
+    togglePrompt.click();
+    prompt.value = 'Pending custom style';
+    prompt.dispatchEvent(new Event('input', { bubbles: true }));
     connection.click();
     selectGM('test-gm');
     await until(() => connection.getAttribute('aria-disabled') === 'false');
-    assert(testRequest?.url === endpoint.value && testRequest.key === 'Bearer synthetic-key' && testRequest.body.model === model.value, 'one-pass test uses unsaved values');
+    assert(testRequest?.url === endpoint.value && testRequest.key === 'Bearer synthetic-key' && testRequest.body.model === model.value && testRequest.body.messages[0].content === effectiveSummaryPrompt(DEFAULT_SUMMARY_PROMPT), 'one-pass test uses unsaved values');
     assert(form.querySelector('[data-psh-test] [role="status"]').textContent.startsWith('Connection successful'), 'designation change does not invalidate test');
     assert(!hasProviderKey(endpoint.value) && settings.gmId === '', 'test does not save key or designation');
   } finally { globalThis.fetch = liveFetch; }
+  togglePrompt.click();
   assert(![...new FormData(form).values()].includes(password.value), 'key excluded from native form data');
   form.addEventListener('submit', () => {
+    settings.summaryPromptOverride = submittedPrompt();
     settings.gmId = designation.value;
     settings.model = model.value;
     settings.providerUrl = endpoint.value;
@@ -203,7 +224,7 @@ try {
   settings.gmId = 'other-gm';
   form.remove();
   form = settingsForm();
-  assert(form.querySelector('[data-psh-prompt-reset] button')?.textContent === 'Reset prompt' && form.querySelector('#summary-prompt').value === settings.summaryPrompt, 'reopening discards prompt reset and undo state; non-designated GM can reset');
+  assert(!form.querySelector('#psh-prompt-override').checked && form.querySelector('#summary-prompt').value === DEFAULT_SUMMARY_PROMPT && summaryPrompt('future default') === 'future default', 'unrelated save follows future defaults; non-designated GM can configure');
   password = form.querySelector('input[type=password]');
   assert(!password.value && !form.outerHTML.includes('synthetic-key'), 'saved key never rendered');
   form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
@@ -251,6 +272,73 @@ try {
   form.querySelector('#psh-clear-key').checked = true;
   form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
   assert(!hasProviderKey(settings.providerUrl), 'non-designated GM can clear their key on submit');
+  form.remove();
+  // Model Foundry v14's save-all-named-values behavior for the prompt setting.
+  const openPrompt = () => {
+    const opened = settingsForm();
+    opened.addEventListener('submit', event => {
+      event.preventDefault();
+      settings.summaryPromptOverride = new FormData(opened).get(promptName);
+      onSummaryPromptChange();
+    });
+    return opened;
+  };
+  const checkbox = () => form.querySelector('#psh-prompt-override');
+  const textarea = () => form.querySelector('#summary-prompt');
+  const edit = text => {
+    textarea().value = text;
+    textarea().dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const reopen = () => { form.remove(); form = openPrompt(); };
+  const versions = ['future default A', 'future default B'];
+  const follows = () => versions.every(text => summaryPrompt(text) === text);
+  form = openPrompt();
+  form.requestSubmit();
+  assert(follows(), 'save-all while off never pins');
+  checkbox().click();
+  form.requestSubmit();
+  assert(versions.every(text => summaryPrompt(text) === DEFAULT_SUMMARY_PROMPT), 'save untouched opt-in pins across versions');
+  reopen();
+  assert(checkbox().checked && !textarea().readOnly && !form.querySelector('#psh-prompt-reset').disabled, 'matching default stays explicitly checked with reset enabled on reopen');
+  edit('Edited\nstyle: [rules] & "quotes".');
+  checkbox().click();
+  form.reset();
+  await Promise.resolve();
+  assert(checkbox().checked && textarea().value === DEFAULT_SUMMARY_PROMPT && JSON.parse(new FormData(form).get(promptName)) === DEFAULT_SUMMARY_PROMPT, 'native reset restores saved checked state and submitted value');
+  edit('   ');
+  form.requestSubmit();
+  assert(summaryPrompt(versions[0]) === DEFAULT_SUMMARY_PROMPT, 'native submit blocks invalid blank instead of unpinning');
+  edit('Unsaved custom');
+  reopen();
+  assert(textarea().value === DEFAULT_SUMMARY_PROMPT, 'closing discards pending edits');
+  const customDraft = 'Custom\nstyle: [rules] & "quotes".';
+  edit(customDraft);
+  form.requestSubmit();
+  reopen();
+  assert(checkbox().checked && textarea().value === customDraft && summaryPrompt() === customDraft, 'edited prompt survives native save and reopen');
+  const savedReset = form.querySelector('#psh-prompt-reset');
+  assert(!savedReset.disabled, 'saved custom override enables reset');
+  savedReset.click();
+  assert(!checkbox().checked && savedReset.disabled && summaryPrompt() === customDraft, 'reset of saved override is pending until explicit save');
+  form.requestSubmit();
+  reopen();
+  assert(!checkbox().checked && textarea().readOnly && follows(), 'explicit revert resumes following defaults');
+  checkbox().click();
+  assert(textarea().value === DEFAULT_SUMMARY_PROMPT, 'later opt-in seeds current default instead of discarded text');
+  form.reset();
+  await Promise.resolve();
+  assert(!checkbox().checked && textarea().readOnly && new FormData(form).get(promptName) === '', 'native reset restores unchecked state');
+  form.remove();
+  settings.summaryPrompt = customDraft;
+  settings.summaryPromptOverride = 'legacy';
+  assert(summaryPrompt() === customDraft, 'legacy custom effective before opening');
+  form = openPrompt();
+  assert(checkbox().checked && textarea().value === customDraft && settings.summaryPromptOverride === 'legacy', 'legacy custom shown without write');
+  checkbox().click();
+  form.requestSubmit();
+  reopen();
+  assert(!checkbox().checked && follows() && settings.summaryPrompt === customDraft, 'saved off never reimports old custom');
+  assert(calls === beforeCalls, 'all prompt saves and resets make no requests');
   form.remove();
   settings.gmId = 'test-gm';
   settings.model = 'synthetic';
@@ -311,11 +399,14 @@ try {
   document.body.append(collapsed);
   onRenderMessage(a, first); onCreateMessage(a);
   onCreateMessage(b); onRenderMessage(b, second);
+  settings.summaryPromptOverride = JSON.stringify(DEFAULT_SUMMARY_PROMPT); onSummaryPromptChange();
   await new Promise(resolve => setTimeout(resolve, 90));
   assert(calls === 0, 'detached live cards never initiate requests before insertion');
   collapsed.prepend(first, second);
   await until(() => marked(first) && marked(second));
-  assert(calls === 1 && marked(first) === conciseText && marked(second) === conciseText, 'both creation orders, one hash request');
+  assert(calls === 1 && marked(first) === conciseText && marked(second) === conciseText, 'both creation orders, one hash request; pinning identical style does not cancel');
+  settings.summaryPromptOverride = ''; onSummaryPromptChange();
+  assert(marked(first) === conciseText, 'following identical default does not clear rendered summary');
   settings.autoRequest = false;
   const delayedHistory = card(text, false);
   onRenderMessage(old, delayedHistory);
@@ -405,7 +496,7 @@ try {
     calls++;
     const { messages } = JSON.parse(options.body);
     const data = JSON.parse(messages[1].content);
-    assert(messages[0].content === effectiveSummaryPrompt(settings.summaryPrompt), 'provider receives current style and fixed guardrails');
+    assert(messages[0].content === effectiveSummaryPrompt(summaryPrompt()), 'provider receives current style and fixed guardrails');
     assert(Object.keys(data).sort().join(',') === 'context,sections' && !/private synthetic note|<a |Compendium\.pf2e|test-world|test-gm|\/rules/.test(JSON.stringify(data)), 'summary sends only safe source sections and context, no HTML, GM notes or identifiers');
     return reply(structured(data.sections, output.map(bullet => bullet.replace(/\{\{(\d+)\}\}/g, (_, i) => data.context[Number(i)].id))));
   };
@@ -596,11 +687,14 @@ try {
   assert(custom.hash !== markupEdit.hash, 'style changes summary identity');
   assert((await spellContent(plain.item, ' ')).hash === markupEdit.hash, 'blank uses default identity');
   const beforeStyle = calls;
-  settings.summaryPrompt = style; onSummaryPromptChange();
+  settings.summaryPrompt = style;
+  settings.summaryPromptOverride = 'legacy'; onSummaryPromptChange();
   onRenderMessage(plain, unchangedRoot); await pause();
   assert(calls === beforeStyle && !unchangedRoot.querySelector('.psh-summary') && await cache.get(custom.hash, custom.sections) === null, 'saving style and rendering history never requests');
   documents.clear(); documents.set('plain', plain.item);
-  assert((await processCompendium()).completed === 1 && calls === beforeStyle + 1, 'custom style sent in ordinary bulk');
+  assert((await processCompendium()).completed === 1 && calls === beforeStyle + 1, 'legacy custom style sent in ordinary bulk before settings save');
+  settings.summaryPromptOverride = JSON.stringify(style); onSummaryPromptChange();
+  assert((await processCompendium()).skipped === 1 && calls === beforeStyle + 1, 'explicit snapshot of same effective style reuses cache');
   output = ['Barrier: New target only; 2 rounds.'];
   const customLive = msg('custom-live', 'Only a new target is permitted to pass through the barrier for two rounds.');
   const customRoot = makeCard('Only a new target is permitted to pass through the barrier for two rounds.');
@@ -614,7 +708,7 @@ try {
   const pendingRoot = makeCard('Only a stale target can pass.');
   onCreateMessage(pending); onRenderMessage(pending, pendingRoot);
   await until(() => calls === beforeStyle + 3);
-  settings.summaryPrompt = ''; onSummaryPromptChange(); releaseStyle(); await pause();
+  settings.summaryPromptOverride = ''; onSummaryPromptChange(); releaseStyle(); await pause();
   const pendingContent = await spellContent(pending.item, style);
   assert(!pendingRoot.querySelector('.psh-summary') && await cache.get(pendingContent.hash, pendingContent.sections) === null, 'style change aborts stale requests');
   globalThis.fetch = summaryFetch;

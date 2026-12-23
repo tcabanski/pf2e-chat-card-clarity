@@ -1,4 +1,4 @@
-# PF2e Chat Card Clarity — v0.3.1
+# PF2e Chat Card Clarity — v0.3.2
 
 AI-assisted combat reference summaries for **spell chat cards only** in the designated GM's browser. Supports Foundry VTT **v14** and Pathfinder Second Edition **8.x** (integration based on PF2e 8.7.2). No changes to spell or chat documents, or to other clients.
 
@@ -10,9 +10,9 @@ In Foundry's Setup → Add-on Modules → Install Module, paste the manifest URL
 https://raw.githubusercontent.com/tcabanski/pf2e-chat-card-clarity/main/module.json
 ```
 
-For this specific test release, once published, use the [v0.3.1 manifest](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.3.1/module.json) or [module.zip](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.3.1/module.zip). Enable the module in a PF2e world. No dependencies required.
+For this specific test release, once published, use the [v0.3.2 manifest](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.3.2/module.json) or [module.zip](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.3.2/module.zip). Enable the module in a PF2e world. No dependencies required.
 
-**Updating from v0.3.0:** Use Foundry's **Check for Updates** to update the existing module in place; no pinned manifest installation or uninstall is needed. Saved custom prompts remain unchanged. To adopt the updated default, use **Reset prompt**, then **Save Changes**. The cache fingerprint changes automatically so stale entries are not used; the v3 cache is retained and does not need clearing.
+**Updating from v0.3.0/v0.3.1:** Use Foundry's **Check for Updates** to update the existing module in place; no pinned manifest installation or uninstall is needed. Legacy blank prompts and exact shipped defaults follow the current and future module default; other saved prompts remain custom overrides. Cache fingerprints include the effective prompt, so unchanged prompts can reuse cached summaries; changed prompts need matching entries. The v3 cache is retained and does not need clearing.
 
 **Fresh install:** Disable and uninstall PF2e Spell Highlighter (`pf2e-spell-highlighter`) first if installed. Settings, credentials and cache are not migrated; old cache exports cannot be imported.
 
@@ -25,7 +25,7 @@ For this specific test release, once published, use the [v0.3.1 manifest](https:
 
 Summaries adapt to the source: compact Save/Effect tables for simple outcome groups and concise, source-based heightening text, with descriptive intros omitted selectively. Choices, phases (such as Arrive/Depart) and sequential steps remain separate when recognized; named choices and controls are preserved. Named choices are expandable individually or all together. Cards with little benefit from summarization keep the original visible without a toggle; otherwise **Show original** / **Show summary** switches the narrative without an AI request. The original enriched controls and generated spell statistics remain available. **Always consult the original for adjudication.**
 
-The editable multiline **Summary prompt** controls style; fixed rules and output safeguards still apply. Blank uses the built-in default. **Reset prompt** restores that default in the form; **Undo reset** restores the previous draft until edited. Both leave other pending fields alone and require **Save Changes** to apply. Changing the effective prompt selects a separate cache identity; use Process compendium or an eligible new cast to generate results. Saving settings alone makes no paid requests.
+**Summary prompt** shows the current built-in prompt read-only by default. Check **Override default prompt** to edit a copy; saving pins that copy even if unchanged. Fixed rules and output safeguards still apply. While overriding, click **Reset to default** (or uncheck **Override default prompt**) to preview the current default read-only without changing other settings. Recheck before saving to restore your draft. **Save Changes** while unchecked discards the override and follows future module defaults. Cancel or close to discard pending changes. Only changes to the effective prompt require matching summaries, not switching modes with identical text. Use **Process compendium** or an eligible new cast to generate missing results. Saving settings alone makes no paid requests.
 
 ## Cache
 
@@ -48,7 +48,7 @@ Use Node.js 22+ and Python 3.10+; no `npm install` needed.
 
 ```sh
 npm test
-python3 tools/build.py --version 0.3.1
+python3 tools/build.py --version 0.3.2
 ```
 
 The build runs syntax checks and Node standard library tests, validates manifest/version metadata, and writes deterministic `dist/module.zip` and identical `dist/module.json`. The ZIP contains only explicitly allowed runtime files, with the manifest at its root. If Chromium is already installed, `node tests/browser-check.mjs` additionally checks DOM and IndexedDB behavior in a disposable browser profile (set `CHROMIUM` if needed).
@@ -58,7 +58,7 @@ The build runs syntax checks and Node standard library tests, validates manifest
 Publication requires explicit authorization and separately authenticated `gh`. Increment the numeric version beyond **all** previous GitHub version tags, including prereleases. Keep the version in `module.json`, `package.json` and the tagged download URL in sync. Test/build, review and commit on a release staging branch and push the commit without advancing `main`. From a clean staging checkout:
 
 ```sh
-bash tools/release.sh --publish 0.3.1
+bash tools/release.sh --publish 0.3.2
 ```
 
 The script rebuilds, checks every remote tag page, creates the exact checkout commit's tag and publishes a GitHub prerelease with both manifest and ZIP assets in `tcabanski/pf2e-chat-card-clarity`. Keep previous tags when renaming the repository. Verify both assets before advancing `main`. If publication fails, leave `main` unchanged and inspect the draft/release instead of overwriting a published version.

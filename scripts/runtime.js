@@ -6,8 +6,30 @@ import { requestSummary, validateProviderConfig, validateProviderUrl, validatePr
 export const ID = 'pf2e-chat-card-clarity';
 export const cache = new SpellCache();
 const setting = name => game.settings.get(ID, name);
-const summaryStyle = () => setting('summaryPrompt')?.trim() || DEFAULT_SUMMARY_PROMPT;
-export function onSummaryPromptChange() { onDesignationChange(); }
+// Fixed v0.3.0/v0.3.1 defaults, not the default of whatever version runs next.
+const legacyDefaults = new Set([
+  `Write a PF2e GM combat reference card in terse stat-block fragments, not full sentences. Completeness and accuracy first, scanability second, brevity third. Use plain mechanical labels (Damage, Chain, Limits, Ends), semicolons, ft., Fort, Ref, Will and compact heightening notation (+1d12). Combine related facts; omit flavor and decorative ability names. Never repeat section.title or other headers already shown, including Heightened (+1); give only the mechanics under them. Separate save outcomes, restrictions, triggers, termination and heightening. Keep ALL traits and every mechanical exception with the effect it qualifies. Before returning, check every source section for missing mechanics.`,
+  `Write a PF2e GM combat reference card in terse stat-block fragments, not full sentences. Completeness and accuracy first, scanability second, brevity third. Use plain mechanical labels (Damage, Chain, Limits, Ends), semicolons, ft., Fort, Ref, Will and compact heightening notation (+1d12). Combine related facts; omit flavor and decorative ability names. Never invent a Form: label for choice descriptions. Never repeat section.title or other headers already shown, including Heightened (+1); give only the mechanics under them. Separate save outcomes, restrictions, triggers, termination and heightening. Keep ALL traits and every mechanical exception with the effect it qualifies. Before returning, check every source section for missing mechanics.`
+]);
+export function summaryPromptOverride() {
+  const stored = setting('summaryPromptOverride');
+  if (stored === 'legacy') {
+    const old = setting('summaryPrompt');
+    return old?.trim() && !legacyDefaults.has(old) ? old : '';
+  }
+  // One atomic string setting: empty follows; JSON snapshots cannot collide with the migration marker.
+  try { const text = JSON.parse(stored); return typeof text === 'string' && text.trim() ? text : ''; }
+  catch { return ''; }
+}
+export function summaryPrompt(defaultPrompt = DEFAULT_SUMMARY_PROMPT) {
+  return summaryPromptOverride() || defaultPrompt;
+}
+let activeStyle;
+const summaryStyle = () => (activeStyle = summaryPrompt().trim());
+export function onSummaryPromptChange() {
+  const previous = activeStyle;
+  if (summaryStyle() !== previous) onDesignationChange();
+}
 let session = new AbortController();
 export function isDesignatedGM() {
   return Boolean(game.user?.isGM && game.user.id === setting('gmId') && setting('gmId'));
