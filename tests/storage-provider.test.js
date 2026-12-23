@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { effectiveSummaryPrompt } from '../scripts/summary.js';
 import { SpellCache } from '../scripts/storage.js';
-import { requestSummary, validateProviderConfig, ProviderAuthError, ProviderError, safeReason, timeoutSeconds } from '../scripts/provider.js';
+import { requestSummary, validateProviderConfig, ProviderAuthError, ProviderError, safeReason, timeoutSeconds, REASONING_EFFORTS } from '../scripts/provider.js';
 
 const sections = [
   { id: 0, kind: 'common', title: '', text: 'Use {{0}}.' },
@@ -104,6 +104,54 @@ test('provider config accepts only safe endpoints and does not expose invalid va
   assert.throws(() => validateProviderConfig({ ...config, summaryPrompt: 42 }), /prompt/);
 });
 
+test('provider omits default effort and passes every supported explicit effort', async t => {
+  assert.deepEqual(REASONING_EFFORTS, ['low', 'medium', 'high', 'xhigh', 'max']);
+  const fetch = t.mock.method(globalThis, 'fetch', async () => response(JSON.stringify(wire)));
+  for (const reasoningEffort of [undefined, '', ...REASONING_EFFORTS]) {
+    const settings = { ...config, reasoningEffort };
+    assert.equal(validateProviderConfig(settings).reasoningEffort || '', reasoningEffort || '');
+    assert.deepEqual(await requestSummary(content, settings), value);
+    const body = JSON.parse(fetch.mock.calls.at(-1).arguments[1].body);
+    assert.equal(Object.hasOwn(body, 'reasoning_effort'), Boolean(reasoningEffort));
+    assert.equal(body.reasoning_effort, reasoningEffort || undefined);
+    assert.doesNotMatch(JSON.stringify(body), /synthetic-secret|private-token|private-hash|private-source|https:\/\//);
+  }
+});
+
+test('invalid reasoning effort is rejected before fetch without revealing its value', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('Must not fetch'); });
+  for (const reasoningEffort of ['synthetic-secret', 'LOW', ' low ', ' ', null, 1, {}, ['low']]) {
+    const settings = { ...config, reasoningEffort };
+    assert.throws(() => validateProviderConfig(settings), error => /effort/i.test(error.message) && !error.message.includes('synthetic-secret'));
+    await assert.rejects(requestSummary(content, settings), error => error instanceof ProviderError && !error.retryable && !error.message.includes('synthetic-secret'));
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('explicit effort rejection is safe, actionable and never retryable', async t => {
+  let status;
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response('synthetic-secret hidden-server-detail', { status, headers: { 'Retry-After': '3' } }));
+  const debug = t.mock.method(console, 'debug', () => {});
+  for (status of [400, 422]) {
+    await assert.rejects(requestSummary(content, { ...config, reasoningEffort: 'max', debugLogging: true }), error => {
+      assert.ok(error instanceof ProviderError);
+      assert.equal(error.category, 'effort');
+      assert.equal(error.status, status);
+      assert.equal(error.retryable, false);
+      assert.match(safeReason(error), /may not support/i);
+      assert.match(safeReason(error), /Provider default/);
+      assert.doesNotMatch(error.message + safeReason(error), /synthetic-secret|hidden-server-detail/);
+      return true;
+    });
+    assert.equal(JSON.parse(fetch.mock.calls.at(-1).arguments[1].body).reasoning_effort, 'max');
+    assert.deepEqual(Object.keys(debug.mock.calls.at(-1).arguments[1]), ['category', 'status', 'attempt', 'elapsedMs']);
+    assert.equal(debug.mock.calls.at(-1).arguments[1].category, 'effort');
+    await assert.rejects(requestSummary(content, config), error => error.category === 'http' && !error.retryable);
+  }
+  assert.equal(fetch.mock.callCount(), 4, 'no retry or fallback requests');
+  assert.doesNotMatch(JSON.stringify(debug.mock.calls.map(call => call.arguments)), /synthetic-secret|hidden-server-detail/);
+});
+
 test('provider sends only safe sections and context with effective prompt, validates section boundaries', async t => {
   let result = wire;
   const fetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
@@ -146,20 +194,22 @@ test('29 missing semantic tokens report counts only and permit one corrected res
   const sections = [{ id: 0, kind: 'common', title: '', text: context.map(c => c.id).join(' ') }];
   let calls = 0;
   t.mock.method(globalThis, 'fetch', async (_, options) => {
-    const { messages } = JSON.parse(options.body);
+    const { messages, reasoning_effort } = JSON.parse(options.body);
+    assert.equal(reasoning_effort, 'high');
     const data = JSON.parse(messages[1].content);
     if (++calls === 1) return response(JSON.stringify({ sections: [{ id: 0, bullets: ['Private model prose.'] }] }));
     assert(messages[0].content.endsWith(JSON.stringify([{ id: 0, tokens: data.context.map(c => c.id) }])));
     assert(!messages[0].content.includes('Private model prose.'));
     return response(JSON.stringify({ sections: [{ id: 0, bullets: [data.sections[0].text] }] }));
   });
-  await assert.rejects(requestSummary({ sections, context }, config), error => {
+  const settings = { ...config, reasoningEffort: 'high' };
+  await assert.rejects(requestSummary({ sections, context }, settings), error => {
     assert.deepEqual(error.counts, { missing: 29, duplicate: 0, unexpected: 0 });
     assert.doesNotMatch(error.message, /Private model prose/);
     return error.category === 'placeholders';
   });
   assert.equal(calls, 1, 'provider never retries on its own');
-  assert.deepEqual(await requestSummary({ sections, context }, config, undefined, 2, true), { sections: [{ id: 0, bullets: [sections[0].text] }] });
+  assert.deepEqual(await requestSummary({ sections, context }, settings, undefined, 2, true), { sections: [{ id: 0, bullets: [sections[0].text] }] });
 });
 
 test('provider rejects malformed, ungrounded, redirected, oversized and failed responses without leaking details', async t => {

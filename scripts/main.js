@@ -1,7 +1,7 @@
 import { ID, onCreateMessage, onRenderMessage, startLiveClock, onDesignationChange, onSummaryPromptChange, summaryPromptOverride, hasProviderKey, saveProviderKey, testProviderConnection } from './runtime.js';
 import { CacheMenu } from './menu.js';
 import { DEFAULT_SUMMARY_PROMPT } from './summary.js';
-import { safeReason } from './provider.js';
+import { safeReason, REASONING_EFFORTS } from './provider.js';
 
 function supported() {
   return game.release.generation === 14 && game.system.id === 'pf2e' && /^8\./.test(game.system.version);
@@ -106,18 +106,25 @@ function renderProviderSettings(app, html) {
     control.closest('.form-group')?.classList.add('psh-setting');
   }
   const field = name => html.querySelector(`[name="${ID}.${name}"]`);
-  const url = field('providerUrl'), model = field('model');
+  const url = field('providerUrl'), model = field('model'), effort = field('reasoningEffort');
   if (!game.user?.isGM) {
-    for (const name of ['summaryPromptOverride', 'requestTimeout', 'debugLogging', 'retryOnce']) field(name)?.closest('.form-group')?.remove();
+    for (const name of ['summaryPromptOverride', 'reasoningEffort', 'requestTimeout', 'debugLogging', 'retryOnce']) field(name)?.closest('.form-group')?.remove();
     // Keep client settings registered, but omit these fields from player forms.
     url?.closest('.form-group')?.remove();
     model?.closest('.form-group')?.remove();
+    html.querySelectorAll('[data-psh-credentials], [data-psh-clear-group], [data-psh-test]').forEach(group => {
+      const password = group.querySelector('input[type="password"]');
+      if (password) password.value = '';
+      group.remove();
+    });
     return;
   }
   renderPromptOverride(field);
-  const anchor = model?.closest('.form-group');
+  const modelGroup = model?.closest('.form-group');
+  const anchor = effort?.closest('.form-group');
   const form = model?.closest('form');
-  if (!url || !anchor || !form || form.querySelector('[data-psh-credentials]')) return;
+  if (!url || !modelGroup || !anchor || !form || form.querySelector('[data-psh-credentials]')) return;
+  modelGroup.after(anchor);
   anchor.insertAdjacentHTML('afterend', `
     <div class="form-group psh-setting" data-psh-credentials>
       <label for="psh-api-key">Provider API key (optional)</label>
@@ -187,25 +194,28 @@ function renderProviderSettings(app, html) {
     queueMicrotask(() => { urlChanged(); refresh(); });
   });
   const timeout = field('requestTimeout');
-  for (const control of [model, input, timeout]) control?.addEventListener('input', changed);
+  for (const control of [model, input, timeout, effort]) {
+    control?.addEventListener('input', changed);
+    control?.addEventListener('change', changed);
+  }
   refresh();
   button.addEventListener('click', async () => {
     if (testing || !allowed()) return;
     urlChanged();
     testing = true;
-    const started = revision;
+    const started = revision, testedEffort = effort.value;
     refresh();
     status.textContent = 'Testing connection…';
     let result;
     try {
-      await testProviderConnection(url.value, model.value, input.value, clear.checked, timeout?.value);
+      await testProviderConnection(url.value, model.value, input.value, clear.checked, timeout?.value, effort.value);
       result = 'Connection successful. Provider returned a valid response.';
     } catch (error) {
       result = safeReason(error, 'config');
     } finally {
       testing = false;
       status.textContent = !allowed() ? 'Only GMs can test the connection.'
-        : started !== revision ? 'Settings changed during the test. Test again.' : result;
+        : started !== revision || effort.value !== testedEffort ? 'Settings changed during the test. Test again.' : result;
       refresh();
     }
   });
@@ -251,10 +261,15 @@ Hooks.once('init', () => {
     name: 'Chat completions URL', hint: 'Browser-local provider URL for this GM. Full OpenAI-compatible chat/completions URL. HTTPS or HTTP loopback only; no credentials.',
     type: String, default: ''
   });
-  register('model', { name: 'Provider model', hint: 'Browser-local model identifier accepted by your endpoint.', type: String, default: '' });
+  register('model', { name: 'Provider model', hint: 'Browser-local model identifier accepted by your endpoint.', type: String, default: '', onChange: safely(onDesignationChange) });
+  register('reasoningEffort', {
+    name: 'Reasoning effort', hint: 'Higher effort may increase latency and cost. Some models reject explicit effort; use Provider default if needed.',
+    type: String, default: '', choices: Object.fromEntries([['', 'Provider default'], ...REASONING_EFFORTS.map((value, i) => [value, ['Low', 'Medium', 'High', 'Extra High', 'Maximum'][i]])]),
+    onChange: safely(onDesignationChange)
+  });
   register('requestTimeout', { name: 'Request timeout (seconds)', hint: 'Time limit per provider attempt (5–180 seconds).', type: Number, default: 60, range: { min: 5, max: 180, step: 1 } });
   register('retryOnce', { name: 'Retry new spell requests once', hint: 'Retry transient failures or invalid output on live spells only. May incur extra AI charges.', type: Boolean, default: true });
-  register('debugLogging', { name: 'Debug logging', hint: 'Log safe request category, status, attempt and elapsed time to the browser console. No spell text or credentials.', type: Boolean, default: false });
+  register('debugLogging', { name: 'Debug logging', hint: 'Designated GM only: log safe request attempts and final spell outcomes (name, model, effort, cache and status) to the browser console. No rules text, prompt, URL or credentials.', type: Boolean, default: false });
   register('concurrency', { name: 'Concurrent requests', hint: 'Shared limit for live and compendium requests.', type: Number, default: 2, range: { min: 1, max: 4, step: 1 } });
   game.settings.registerMenu(ID, 'cache', {
     name: 'Spell Cache', label: 'Open Spell Cache', hint: 'Process the spell compendium or transfer cached spell results.',

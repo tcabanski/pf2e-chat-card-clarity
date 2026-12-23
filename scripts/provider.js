@@ -1,10 +1,12 @@
 import { effectiveSummaryPrompt, validateSummary, SummaryPlaceholderError } from './summary.js';
 
 const MAX_RESPONSE_BYTES = 128 * 1024;
+export const REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const reasons = {
   timeout: 'Provider timed out. Increase Request timeout or try again.',
   auth: 'Provider denied access. Check the API key and model permissions.',
   http: 'Provider rejected the request. Check provider settings.',
+  effort: 'Provider rejected the request and may not support the selected reasoning effort level. Try Provider default.',
   rate: 'Provider rate limit reached. Wait before trying again.',
   server: 'Provider service failed. Try again later.',
   network: 'Provider network request failed. Check connection, URL and CORS settings.',
@@ -14,7 +16,7 @@ const reasons = {
   structure: 'Invalid model output structure. Check model and prompt settings.',
   placeholders: 'Invalid model placeholders. Check model and prompt settings.',
   cancelled: 'Provider request cancelled.',
-  config: 'Check provider URL, model, prompt and API key settings.',
+  config: 'Check provider URL, model, reasoning effort, prompt and API key settings.',
   changed: 'Provider settings changed. Try again with current settings.',
   cache: 'Spell cache unavailable. Check browser storage permissions.',
   render: 'Summary controls do not match the spell card. Use the original rules.',
@@ -83,7 +85,9 @@ export function validateProviderConfig(config) {
   const url = validateProviderUrl(config?.url);
   if (typeof config.model !== 'string' || !config.model.trim()) throw new Error('Set a provider model.');
   if (config.summaryPrompt != null && typeof config.summaryPrompt !== 'string') throw new Error('Enter a valid summary prompt.');
-  return { url, model: config.model.trim(), key: validateProviderKey(config.key), summaryPrompt: config.summaryPrompt };
+  const { reasoningEffort = '' } = config;
+  if (reasoningEffort !== '' && !REASONING_EFFORTS.includes(reasoningEffort)) throw new Error('Select a valid reasoning effort or Provider default.');
+  return { url, model: config.model.trim(), key: validateProviderKey(config.key), summaryPrompt: config.summaryPrompt, reasoningEffort };
 }
 
 async function readBody(response) {
@@ -114,9 +118,10 @@ function parseJSON(text) {
   try { return JSON.parse(text); } catch { throw new ProviderError('json'); }
 }
 
-function httpError(response) {
+function httpError(response, reasoningEffort) {
   const { status } = response;
   if (status === 401 || status === 403) return new ProviderAuthError(status);
+  if (reasoningEffort && (status === 400 || status === 422)) return new ProviderError('effort', status);
   const header = response.headers.get('Retry-After');
   const delay = header == null ? 0 : /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
   return new ProviderError(status === 408 ? 'timeout' : status === 429 ? 'rate' : status >= 500 ? 'server' : 'http', status, Math.max(0, delay || 0));
@@ -162,7 +167,7 @@ export async function requestSummary(content, config, signal, attempt = 1, corre
     requestSignal.throwIfAborted();
     let validated;
     try { validated = validateProviderConfig(config); } catch { throw new ProviderError('config'); }
-    const { url, model, key, summaryPrompt } = validated;
+    const { url, model, key, summaryPrompt, reasoningEffort } = validated;
     if (!Array.isArray(content?.sections) || !content.sections.length) throw new ProviderError('structure');
     const { sections, context, map } = transport(content);
     const correction = correctPlaceholders ? '\n\nCorrect placeholder mistakes. Return every expected token exactly once in its source section (none where empty): ' + JSON.stringify(content.sections.map(({ id, text }) => ({ id, tokens: [...text.matchAll(/\{\{(\d+)\}\}/g)].map(match => context[Number(match[1])].id) }))) : '';
@@ -171,6 +176,7 @@ export async function requestSummary(content, config, signal, attempt = 1, corre
       headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
       body: JSON.stringify({
         model,
+        ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
         messages: [{ role: 'system', content: effectiveSummaryPrompt(summaryPrompt) + correction }, { role: 'user', content: JSON.stringify({ sections, context }) }],
         max_tokens: 8192,
         stream: false,
@@ -185,7 +191,7 @@ export async function requestSummary(content, config, signal, attempt = 1, corre
     requestSignal.throwIfAborted();
     if (!response.ok || response.redirected) {
       void response.body?.cancel().catch(() => {});
-      throw response.redirected ? new ProviderError('network') : httpError(response);
+      throw response.redirected ? new ProviderError('network') : httpError(response, reasoningEffort);
     }
     const payload = parseJSON(await readBody(response));
     requestSignal.throwIfAborted();

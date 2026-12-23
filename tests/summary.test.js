@@ -57,6 +57,12 @@ test('reject missing sections, extra keys, empty and unsafe bullets, and malform
   assert.equal(validateSummary(valid), valid);
 });
 
+test('default style separates linked comparison roles from damage and uses compact labels', () => {
+  assert.match(DEFAULT_SUMMARY_PROMPT, /linked comparisons[^.]*damage/i);
+  assert.match(DEFAULT_SUMMARY_PROMPT, /Effect:.*Size:.*Speed:.*Trigger:/);
+  assert.match(DEFAULT_SUMMARY_PROMPT, /Failure.*Critical Failure/);
+});
+
 test('custom style cannot replace structured output and mechanics guardrails', () => {
   assert.equal(effectiveSummaryPrompt(' '), effectiveSummaryPrompt(DEFAULT_SUMMARY_PROMPT));
   const prompt = effectiveSummaryPrompt('Custom style');

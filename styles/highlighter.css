@@ -88,7 +88,7 @@
   background: #903d2b;
 }
 
-.psh-setting :is(input, textarea):focus-visible {
+.psh-setting :is(input, textarea, select):focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 2px;
 }
@@ -270,6 +270,34 @@
 .psh-summary details > p { margin: .2em 0 .4em; }
 .psh-summary li { margin-block: .2em; }
 .psh-summary strong { font-weight: bold; }
+.psh-summary strong.psh-trigger { font-weight: 800; }
+.pf2e.chat-card button.psh-reprocess {
+  display: block;
+  flex: 0 1 auto;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 32px;
+  height: auto;
+  margin: .25em 0;
+  padding: 2px 8px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.pf2e.chat-card button.psh-reprocess,
+.pf2e.chat-card button.psh-reprocess:is(:hover, :focus) {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  text-shadow: none;
+  text-decoration: underline;
+}
+.pf2e.chat-card button.psh-reprocess:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+@media (any-pointer: coarse), (max-width: 700px) {
+  .pf2e.chat-card button.psh-reprocess { min-height: 44px; min-width: 44px; }
+  .psh-setting select[name$=".reasoningEffort"] { min-height: 44px; font-size: 16px; }
+}
 .psh-summary :is(h1, h2, h3, h4, h5, h6) {
   margin: .6em 0 .2em;
   font: inherit;

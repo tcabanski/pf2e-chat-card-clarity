@@ -121,7 +121,8 @@ test('test connection uses current values, never sends a saved key to a differen
   } });
   t.after(() => descriptor ? Object.defineProperty(globalThis, 'localStorage', descriptor) : delete globalThis.localStorage);
   let gmId = '';
-  globalThis.game = { world: { id: 'world' }, user: { id: 'gm', isGM: true }, settings: { get: () => gmId } };
+  globalThis.game = { world: { id: 'world' }, user: { id: 'gm', isGM: true }, settings: { get: (_, key) => key === 'debugLogging' ? true : gmId } };
+  const debug = t.mock.method(console, 'debug', () => {});
   t.after(() => { delete globalThis.game; });
   const calls = [];
   let status = 200;
@@ -134,12 +135,14 @@ test('test connection uses current values, never sends a saved key to a differen
   await testProviderConnection(url, 'unsaved-model', '');
   gmId = 'other-gm';
   await testProviderConnection(other, 'local-model', '');
-  await testProviderConnection(other, 'local-model', 'synthetic-new');
+  await testProviderConnection(other, 'local-model', 'synthetic-new', false, 60, 'high');
   await testProviderConnection(url, 'unsaved-model', '', true);
   assert.deepEqual(calls.map(([endpoint, authorization]) => [endpoint, authorization]), [
     [url, 'Bearer synthetic-key'], [other, undefined], [other, 'Bearer synthetic-new'], [url, undefined]
   ]);
   assert.equal(calls[0][2].model, 'unsaved-model');
+  assert.equal(Object.hasOwn(calls[0][2], 'reasoning_effort'), false);
+  assert.equal(calls[2][2].reasoning_effort, 'high');
   assert.deepEqual(JSON.parse(calls[0][2].messages[1].content), { sections: [{ id: 0, kind: 'common', title: '', text: 'The target can move only once per turn.' }], context: [] });
   assert.deepEqual([...rows], original);
   status = 429;
@@ -147,6 +150,13 @@ test('test connection uses current values, never sends a saved key to a differen
   await assert.rejects(testProviderConnection(url, 'model', '', false, 999), /HTTP 429/);
   assert.equal(calls.length, 5);
   assert.equal(timeout.mock.calls[0].arguments[0], 180000);
+  assert.equal(debug.mock.calls.length, 0, 'non-designated GM connection tests do not log');
+  gmId = 'gm';
+  status = 400;
+  await assert.rejects(testProviderConnection(url, 'model', '', false, 60, 'max'), error => error.category === 'effort');
+  assert.equal(debug.mock.calls.length, 1);
+  assert.equal(debug.mock.calls[0].arguments[1].category, 'effort');
+  assert.doesNotMatch(JSON.stringify(debug.mock.calls[0].arguments), /synthetic-key|private detail|example.invalid/);
   for (const designation of ['', 'other-gm']) {
     gmId = designation;
     await assert.rejects(processCompendium(), /Select this GM/);
@@ -159,7 +169,8 @@ test('test connection uses current values, never sends a saved key to a differen
   await assert.rejects(processCompendium(), /Select this GM/);
   await assert.rejects(clearCache(), /Select this GM/);
   await assert.rejects(saveImport({ version: 3, entries: [] }), /Select this GM/);
-  assert.equal(calls.length, 5);
+  assert.equal(calls.length, 6);
+  assert.equal(debug.mock.calls.length, 1, 'unauthorized actions do not log');
 });
 
 test('Foundry settings and hooks register only on supported version, with opt-in defaults', async () => {
@@ -206,6 +217,10 @@ test('Foundry settings and hooks register only on supported version, with opt-in
     assert.equal(settings.get('autoRequest').scope, 'world');
     assert.equal(settings.get('providerUrl').scope, 'client');
     assert.equal(settings.get('model').scope, 'client');
+    assert.equal(settings.get('reasoningEffort').scope, 'client');
+    assert.equal(settings.get('reasoningEffort').default, '');
+    assert.deepEqual(Object.keys(settings.get('reasoningEffort').choices), ['', 'low', 'medium', 'high', 'xhigh', 'max']);
+    assert.equal(settings.get('reasoningEffort').type, String);
     assert.equal(settings.has('key'), false);
     assert.equal(menu.config.restricted, true);
     assert.equal(on.has('renderChatMessageHTML'), true);

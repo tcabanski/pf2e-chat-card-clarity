@@ -5,10 +5,11 @@
 <pre id="result">RUNNING</pre>
 <script type="module">
 import { cache, startLiveClock, onCreateMessage, onRenderMessage, processCompendium, hasProviderKey, clearCache, saveImport, onDesignationChange, onSummaryPromptChange, summaryPrompt } from '../scripts/runtime.js';
-import { spellContent } from '../scripts/content.js';
+import { spellContent as fingerprint } from '../scripts/content.js';
+const spellContent = (item, style = summaryPrompt()) => fingerprint(item, style, settings.model, settings.reasoningEffort);
 import { showSummary, clearSummary, DEFAULT_SUMMARY_PROMPT, effectiveSummaryPrompt } from '../scripts/summary.js';
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
-const settings = { gmId: 'test-gm', autoRequest: true, providerUrl: 'https://example.invalid/v1/chat/completions', model: 'synthetic', summaryPrompt: DEFAULT_SUMMARY_PROMPT, summaryPromptOverride: 'legacy', concurrency: 2, retryOnce: false, requestTimeout: 60, debugLogging: false };
+const settings = { gmId: 'test-gm', autoRequest: true, providerUrl: 'https://example.invalid/v1/chat/completions', model: 'synthetic', reasoningEffort: '', summaryPrompt: '', summaryPromptOverride: 'legacy', concurrency: 2, retryOnce: false, requestTimeout: 60, debugLogging: false };
 globalThis.game = { world: { id: 'test-world' }, user: { isGM: true, id: 'test-gm' }, settings: { get: (_, key) => settings[key] }, packs: new Map() };
 const structured = (sections, bullets) => ({ sections: sections.map(({ id, text }) => ({ id, bullets: bullets ?? [text] })) });
 const requestData = options => JSON.parse(JSON.parse(options.body).messages[1].content);
@@ -35,6 +36,11 @@ function card(text, attach = true) {
   return root;
 }
 const marked = root => root.querySelector('.psh-summary li')?.textContent;
+const originalCardHTML = root => {
+  const copy = root.cloneNode(true);
+  copy.querySelectorAll('.psh-reprocess').forEach(button => button.remove());
+  return copy.innerHTML;
+};
 const pause = () => new Promise(resolve => setTimeout(resolve, 20));
 async function until(condition) {
   for (let i = 0; i < 100; i++) { if (await condition()) return; await pause(); }
@@ -67,7 +73,8 @@ try {
     const form = document.createElement('form');
     form.innerHTML = `<div class="form-group"><select name="pf2e-chat-card-clarity.gmId"><option value="">Disabled</option><option value="test-gm">Test GM</option><option value="other-gm">Other GM</option></select></div>
       <div class="form-group"><input name="pf2e-chat-card-clarity.providerUrl" value="${settings.providerUrl}"></div>
-      <div class="form-group"><input name="pf2e-chat-card-clarity.model" value="${settings.model}"></div>`;
+      <div class="form-group"><input name="pf2e-chat-card-clarity.model" value="${settings.model}"></div>
+      <div class="form-group"><label for="effort">Reasoning effort</label><select id="effort" name="pf2e-chat-card-clarity.reasoningEffort">${Object.entries(registered.get('reasoningEffort').choices).map(([value, label]) => `<option value="${value}" ${settings.reasoningEffort === value ? 'selected' : ''}>${label}</option>`).join('')}</select></div>`;
     form.insertAdjacentHTML('beforeend', '<div class="form-group"><label for="summary-prompt">Summary prompt</label><div class="form-fields"><input id="summary-prompt" name="pf2e-chat-card-clarity.summaryPromptOverride"></div></div>');
     for (const [name, type] of [['requestTimeout', 'range'], ['retryOnce', 'checkbox'], ['debugLogging', 'checkbox']]) {
       form.insertAdjacentHTML('beforeend', `<div class="form-group"><label for="${name}">${name}</label><div class="form-fields"><input id="${name}" name="pf2e-chat-card-clarity.${name}" type="${type}" min="5" max="180" value="60"></div></div>`);
@@ -81,10 +88,16 @@ try {
   settings.gmId = '';
   game.user.isGM = false;
   let form = settingsForm();
-  assert(!form.querySelector('input[type=password], #psh-clear-key, #psh-test-connection, [name$=".providerUrl"], [name$=".model"], [name$=".summaryMode"], [name$=".summaryPromptOverride"], [name$=".requestTimeout"], [name$=".retryOnce"], [name$=".debugLogging"], [data-psh-prompt]'), 'player has no provider or prompt controls');
+  assert(!form.querySelector('input[type=password], #psh-clear-key, #psh-test-connection, [name$=".providerUrl"], [name$=".model"], [name$=".reasoningEffort"], [name$=".summaryMode"], [name$=".summaryPromptOverride"], [name$=".requestTimeout"], [name$=".retryOnce"], [name$=".debugLogging"], [data-psh-prompt]'), 'player has no provider or prompt controls');
   form.remove();
   game.user.isGM = true;
   form = settingsForm();
+  const effort = form.querySelector('#effort');
+  assert(effort instanceof HTMLSelectElement && effort.labels.length === 1 && effort.value === '', 'GM without designation receives native effort selector');
+  assert([...effort.options].map(option => option.textContent).join('|') === 'Provider default|Low|Medium|High|Extra High|Maximum', 'effort options and labels');
+  assert(effort.closest('.form-group').previousElementSibling.querySelector('[name$=".model"]') && effort.closest('.form-group').nextElementSibling.hasAttribute('data-psh-credentials'), 'effort immediately between model and credentials');
+  effort.focus();
+  assert(document.activeElement === effort && getComputedStyle(effort).outlineStyle === 'solid', 'native effort selector keyboard focus visible');
   const prompt = form.querySelector('#summary-prompt');
   const togglePrompt = form.querySelector('#psh-prompt-override');
   const resetPrompt = form.querySelector('#psh-prompt-reset');
@@ -204,12 +217,19 @@ try {
     togglePrompt.click();
     prompt.value = 'Pending custom style';
     prompt.dispatchEvent(new Event('input', { bubbles: true }));
+    effort.value = 'xhigh';
+    effort.dispatchEvent(new Event('change', { bubbles: true }));
     connection.click();
     selectGM('test-gm');
     await until(() => connection.getAttribute('aria-disabled') === 'false');
-    assert(testRequest?.url === endpoint.value && testRequest.key === 'Bearer synthetic-key' && testRequest.body.model === model.value && testRequest.body.messages[0].content === effectiveSummaryPrompt(DEFAULT_SUMMARY_PROMPT), 'one-pass test uses unsaved values');
+    assert(testRequest?.url === endpoint.value && testRequest.key === 'Bearer synthetic-key' && testRequest.body.model === model.value && testRequest.body.reasoning_effort === 'xhigh' && testRequest.body.messages[0].content === effectiveSummaryPrompt(DEFAULT_SUMMARY_PROMPT), 'one-pass test uses unsaved values');
     assert(form.querySelector('[data-psh-test] [role="status"]').textContent.startsWith('Connection successful'), 'designation change does not invalidate test');
-    assert(!hasProviderKey(endpoint.value) && settings.gmId === '', 'test does not save key or designation');
+    assert(!hasProviderKey(endpoint.value) && settings.gmId === '' && settings.reasoningEffort === '', 'test does not save key, designation or effort');
+    connection.click();
+    effort.value = 'max';
+    effort.dispatchEvent(new Event('change', { bubbles: true }));
+    await until(() => connection.getAttribute('aria-disabled') === 'false');
+    assert(form.querySelector('[data-psh-test] [role="status"]').textContent.includes('Settings changed'), 'effort change invalidates in-flight test');
   } finally { globalThis.fetch = liveFetch; }
   togglePrompt.click();
   assert(![...new FormData(form).values()].includes(password.value), 'key excluded from native form data');
@@ -217,10 +237,11 @@ try {
     settings.summaryPromptOverride = submittedPrompt();
     settings.gmId = designation.value;
     settings.model = model.value;
+    settings.reasoningEffort = effort.value;
     settings.providerUrl = endpoint.value;
   });
   form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-  assert(hasProviderKey(endpoint.value) && settings.gmId === 'test-gm' && settings.model === 'unsaved-model', 'same-submit URL, model, key and designation saved together');
+  assert(hasProviderKey(endpoint.value) && settings.gmId === 'test-gm' && settings.model === 'unsaved-model' && settings.reasoningEffort === 'max', 'same-submit URL, model, effort, key and designation saved together');
   settings.gmId = 'other-gm';
   form.remove();
   form = settingsForm();
@@ -342,6 +363,7 @@ try {
   form.remove();
   settings.gmId = 'test-gm';
   settings.model = 'synthetic';
+  settings.reasoningEffort = '';
   settings.providerUrl = 'https://example.invalid/v1/chat/completions';
   await cache.clear();
   startLiveClock();
@@ -608,14 +630,14 @@ try {
   const badRoot = makeCard(enriched.replace('>Save<', '>Wrong<'));
   const badHTML = badRoot.innerHTML;
   onRenderMessage(message, badRoot); await pause();
-  assert(badRoot.innerHTML === badHTML, 'ambiguous enriched controls untouched');
+  assert(originalCardHTML(badRoot) === badHTML, 'ambiguous enriched controls untouched');
   const wrong = msg('bad-output', 'Only @Check[will]{Will}.');
   const wrongRoot = makeCard('Only <a class="inline-check" data-pf2-check="will">Will</a>.');
   const wrongHTML = wrongRoot.innerHTML;
   output = ['Missing token.'];
   onCreateMessage(wrong); onRenderMessage(wrong, wrongRoot);
   await until(() => calls === beforeSummary + 2); await pause();
-  assert(wrongRoot.innerHTML === wrongHTML && await cache.get((await spellContent(wrong.item)).hash, (await spellContent(wrong.item)).sections) === null, 'invalid live response not stored or rendered');
+  assert(originalCardHTML(wrongRoot) === wrongHTML && await cache.get((await spellContent(wrong.item)).hash, (await spellContent(wrong.item)).sections) === null, 'invalid live response not stored or rendered');
   const plain = msg('plain-live', 'Only allies are permitted to pass through the barrier for one round.');
   const plainRoot = makeCard('Only allies are permitted to pass through the barrier for one round.');
   output = ['Allies only; pass barrier for 1 round.'];
@@ -637,7 +659,7 @@ try {
   const staleRoot = makeCard('Only one creature can enter.');
   const staleHTML = staleRoot.innerHTML;
   onRenderMessage(stale, staleRoot); await pause();
-  assert(calls === beforeSummary + 3 && staleRoot.innerHTML === staleHTML, 'summary history miss never pays');
+  assert(calls === beforeSummary + 3 && originalCardHTML(staleRoot) === staleHTML, 'summary history miss never pays');
   const summaryFetch = globalThis.fetch;
   let releaseSummary;
   const delayed = new Promise(resolve => { releaseSummary = resolve; });
@@ -648,7 +670,7 @@ try {
   settings.gmId = 'other-gm'; onDesignationChange();
   releaseSummary(); await pause();
   const staleContent = await spellContent(stale.item);
-  assert(staleRoot.innerHTML === staleHTML && await cache.get(staleContent.hash, staleContent.sections) === null, 'designation change aborts in-flight summary and leaves original');
+  assert(originalCardHTML(staleRoot) === staleHTML && await cache.get(staleContent.hash, staleContent.sections) === null, 'designation change aborts in-flight summary and leaves original');
   // The same compendium item can change prose or markup without changing its ID.
   globalThis.fetch = summaryFetch;
   settings.gmId = 'test-gm'; onDesignationChange();
@@ -669,7 +691,7 @@ try {
   const offlineRoot = makeCard(editedHTML), offlineHTML = offlineRoot.innerHTML;
   onCreateMessage(offline); onRenderMessage(offline, offlineRoot);
   await pause();
-  assert(offlineRoot.innerHTML === offlineHTML && calls === beforeEdit + 1 && await cache.get(markupEdit.hash, markupEdit.sections) === null, 'changed spell has no stale summary or request with auto-request off');
+  assert(originalCardHTML(offlineRoot) === offlineHTML && calls === beforeEdit + 1 && await cache.get(markupEdit.hash, markupEdit.sections) === null, 'changed spell has no stale summary or request with auto-request off');
   settings.autoRequest = true;
   output = ['Barrier: Allies only; 2 rounds.'];
   const recast = msg('edited-recast', '', { item: plain.item }), recastRoot = makeCard(editedHTML);
@@ -761,7 +783,10 @@ try {
   onCreateMessage(complex); onRenderMessage(complex, complexRoot);
   await until(() => complexRoot.querySelector('.psh-summary'));
   assert(attempts === 2 && warnings.length === 0 && controls.every(a => complexRoot.querySelector('.psh-summary').contains(a)), 'missing placeholders retried quietly; all 35 native controls preserved');
-  assert(diagnostics.length === 2 && diagnostics[0][1].category === 'placeholders' && diagnostics[1][1].attempt === 2 && !JSON.stringify(diagnostics).includes('Construct'), 'safe attempt metadata only');
+  const transport = diagnostics.filter(([label]) => label === 'PF2e Chat Card Clarity');
+  const final = diagnostics.filter(([label]) => label === 'PF2e Chat Card Clarity outcome');
+  assert(transport.length === 2 && transport[0][1].category === 'placeholders' && transport[1][1].attempt === 2 && !JSON.stringify(transport).includes('Construct'), 'safe attempt metadata only');
+  assert(final.some(([, data]) => data.spell === 'Seven constructs' && data.model === settings.model && data.reasoningEffort === 'provider default' && data.cache === 'miss' && ['displayed', 'partial-original'].includes(data.status)), 'final outcome separate from transport');
   const complexToggle = complexRoot.querySelector('.psh-summary-toggle');
   const newOrder = [...complexRoot.querySelectorAll('.psh-summary a')];
   assert(newOrder[0] === controls[2] && newOrder[2] === controls[0], `choice section reorders native controls by ID: ${newOrder.map(n => controls.indexOf(n)).join(',')}`);
@@ -824,6 +849,170 @@ try {
   await new Promise(resolve => setTimeout(resolve, 320));
   assert(attempts === 1 && !warnings.some(w => w.includes('Stale retry')), 'hidden cast during backoff never retries or warns');
 
+  // A single visible history card can explicitly refresh even with auto-request off.
+  settings.autoRequest = false;
+  settings.debugLogging = true;
+  settings.reasoningEffort = 'high';
+  registered.get('reasoningEffort').onChange();
+  const manualText = 'Only creatures designated as allies are permitted to pass through this magical barrier for the duration of one round.';
+  const manualMessage = msg('manual-history', manualText, { timestamp: Date.now() - 300_000 });
+  manualMessage.item.name = '<b>Barrier</b> https://private.invalid/private-path';
+  const manualRoot = makeCard(manualText);
+  game.messages = new Map([[manualMessage.id, manualMessage]]);
+  const notices = [];
+  globalThis.ui.notifications = { warn: text => notices.push(text), info: text => notices.push(text) };
+  const manualLogs = [];
+  console.debug = (...args) => manualLogs.push(args);
+  let confirms = 0, answer = true, replyMode = 'summary', manualCalls = 0, manualGate;
+  foundry.applications.api.DialogV2 = { confirm: async options => {
+    confirms++;
+    assert(options.content.includes('cost money') && !options.content.includes(manualText), 'safe native confirmation discloses cost');
+    return await answer;
+  } };
+  const manualBodies = [];
+  globalThis.fetch = async (_url, options) => {
+    manualCalls++;
+    manualBodies.push(JSON.parse(options.body));
+    if (manualGate) await manualGate;
+    if (replyMode === 'failure') return new Response('private error detail', { status: 503 });
+    if (replyMode === 'original') return reply({ original: true });
+    return reply(structured(requestData(options).sections, ['Allies only; pass barrier for 1 round.']));
+  };
+  const manualContent = await spellContent(manualMessage.item);
+  await cache.put(manualContent.hash, manualContent.sections, { original: true });
+  onRenderMessage(manualMessage, manualRoot);
+  onRenderMessage(manualMessage, manualRoot);
+  await pause();
+  const reprocess = manualRoot.querySelector('.psh-reprocess');
+  assert(reprocess && reprocess.type === 'button' && !reprocess.closest('section.card-content') && manualRoot.querySelectorAll('.psh-reprocess').length === 1 && !manualCalls, 'quiet idempotent native action outside description, cached original never auto-requests');
+  const cardClicks = [];
+  manualRoot.addEventListener('click', () => cardClicks.push(true));
+  answer = false;
+  reprocess.click();
+  await until(() => !reprocess.disabled);
+  assert(confirms === 1 && !manualCalls && document.activeElement === reprocess && !cardClicks.length, 'cancel leaves original and restores focus; no chat click');
+  answer = true;
+  reprocess.click();
+  reprocess.click();
+  onRenderMessage(manualMessage, manualRoot);
+  await until(() => !reprocess.disabled);
+  assert(confirms === 2 && manualCalls === 1 && manualBodies[0].reasoning_effort === 'high' && marked(manualRoot) === 'Allies only; pass barrier for 1 round.', 'manual refresh bypasses selected cached original once, immediately updates card');
+  const safeCache = JSON.stringify(await cache.get(manualContent.hash, manualContent.sections));
+  const safeHTML = originalCardHTML(manualRoot);
+  replyMode = 'failure';
+  reprocess.click();
+  await until(() => !reprocess.disabled);
+  assert(manualCalls === 2 && originalCardHTML(manualRoot) === safeHTML && JSON.stringify(await cache.get(manualContent.hash, manualContent.sections)) === safeCache, 'manual provider failure never retries or replaces safe cache/display');
+  const put = cache.put;
+  cache.put = async () => { throw new Error('private cache failure'); };
+  replyMode = 'original';
+  try {
+    reprocess.click();
+    await until(() => !reprocess.disabled);
+    assert(manualCalls === 3 && originalCardHTML(manualRoot) === safeHTML && JSON.stringify(await cache.get(manualContent.hash, manualContent.sections)) === safeCache, 'manual write failure restores prior safe display/cache');
+  } finally { cache.put = put; }
+  let resolveConfirm;
+  answer = new Promise(resolve => { resolveConfirm = resolve; });
+  reprocess.click();
+  await until(() => confirms === 5);
+  manualMessage.isContentVisible = false;
+  resolveConfirm(true);
+  await until(() => !reprocess.disabled);
+  assert(manualCalls === 3, 'visibility revoked during confirm prevents request');
+  manualMessage.isContentVisible = true;
+  game.user.isGM = false;
+  const beforePlayer = manualLogs.length;
+  reprocess.click();
+  onRenderMessage(manualMessage, manualRoot);
+  assert(!manualRoot.querySelector('.psh-reprocess') && manualCalls === 3 && confirms === 5 && manualLogs.length === beforePlayer, 'player cannot invoke stale action or receive a button or diagnostics');
+  game.user.isGM = true;
+  settings.reasoningEffort = 'medium'; registered.get('reasoningEffort').onChange();
+  const otherEffort = await spellContent(manualMessage.item);
+  assert(otherEffort.hash !== manualContent.hash && await cache.get(otherEffort.hash, otherEffort.sections) === null && !marked(manualRoot), 'effort change clears display and isolates cache');
+  onRenderMessage(manualMessage, manualRoot);
+  await pause();
+  answer = true;
+  const staleButton = manualRoot.querySelector('.psh-reprocess');
+  let releaseManual;
+  manualGate = new Promise(resolve => { releaseManual = resolve; });
+  staleButton.click();
+  await until(() => manualCalls === 4);
+  assert(staleButton.disabled && manualCalls === 4, 'manual pending action disabled');
+  await clearCache().then(() => { throw new Error('maintenance overlapped manual request'); }, () => {});
+  await processCompendium().then(() => { throw new Error('bulk overlapped manual request'); }, () => {});
+  settings.model = 'synthetic/second'; registered.get('model').onChange();
+  const otherModel = await spellContent(manualMessage.item);
+  assert(otherModel.hash !== otherEffort.hash, 'model isolates cache');
+  releaseManual(); manualGate = undefined;
+  await until(() => !staleButton.disabled);
+  assert(manualCalls === 4 && await cache.get(otherEffort.hash, otherEffort.sections) === null && !marked(manualRoot), 'model change during manual request prevents late write/display');
+  onRenderMessage(manualMessage, manualRoot);
+  await pause();
+  staleButton.click();
+  await until(() => !staleButton.disabled);
+  assert(manualCalls === 5 && manualBodies[4].model === 'synthetic/second' && manualBodies[4].reasoning_effort === 'medium' && (await cache.get(otherModel.hash, otherModel.sections))?.original && !marked(manualRoot), 'original result safely replaces only selected model/effort cache');
+  const outcomes = manualLogs.filter(([label]) => label === 'PF2e Chat Card Clarity outcome').map(([, data]) => data);
+  for (const status of ['displayed', 'provider-server-failure', 'cache-failure', 'stale', 'model-original']) assert(outcomes.some(data => data.status === status && data.cache === 'refresh'), `manual diagnostic ${status}`);
+  assert(outcomes.some(data => data.spell === 'Barrier' && data.model === 'synthetic' && data.reasoningEffort === 'high') && !/private.invalid|private-path|private error|private cache|designated as allies|<b>/.test(JSON.stringify(manualLogs)), 'final diagnostics sanitized and no private source or errors');
+  // Cache-only history can explain why original text is retained without a provider request.
+  const comparisonRaw = '<p><strong>Arrive</strong> Deal 3d6 fire damage. Like the sparks from a @UUID[Compendium.synthetic.Item.Flash]{Flash}, this can be blocked by the @UUID[Compendium.synthetic.Item.Ward]{Ward} spell. The flames last 2 rounds.</p><p><strong>Depart</strong> Move 10 feet.</p>';
+  for (const [id, source, summary, expected] of [
+    ['partial', comparisonRaw, { sections: [{ id: 0, bullets: ['Like sparks from {{0}}', '> Blocked by {{1}}', 'Damage: 3d6 fire.'] }, { id: 1, bullets: ['Move 10 ft.'] }] }, 'partial-original'],
+    ['low', '<p>Only allies can pass.</p>', { sections: [{ id: 0, bullets: ['Only allies can pass.'] }] }, 'low-benefit'],
+    ['mismatch-history', '<p>Only creatures designated as allies may pass through this magical barrier for one round.</p>', { sections: [{ id: 0, bullets: ['Allies only; 1 round.'] }] }, 'render-failure']
+  ]) {
+    const history = msg(id, '', { timestamp: Date.now() - 300_000 });
+    history.item.system.description.value = source;
+    history.item.name = id;
+    game.messages.set(id, history);
+    const historyContent = await spellContent(history.item);
+    await cache.put(historyContent.hash, historyContent.sections, summary);
+    const historyRoot = makeCard('');
+    historyRoot.querySelector('p:last-child').outerHTML = id === 'mismatch-history' ? '<p>Unexpected text.</p>' : source.replace(/@UUID\[([^\]]+)\]\{([^}]+)\}/g, '<a data-uuid="$1">$2</a>');
+    onRenderMessage(history, historyRoot);
+    await until(() => manualLogs.some(([label, data]) => label.endsWith('outcome') && data.spell === id && data.cache === 'hit' && data.status === expected));
+    assert(historyRoot.querySelector('.psh-reprocess') && manualCalls === 5, 'suppressed/partial history still manually eligible without automatic request');
+  }
+  settings.debugLogging = false;
+  const beforeQuiet = manualLogs.length;
+  onRenderMessage(manualMessage, manualRoot);
+  await pause();
+  assert(manualLogs.length === beforeQuiet && manualCalls === 5, 'history cache hit quiet with diagnostics disabled');
+  // Saved effort travels with ordinary bulk, force runs and bounded live retries.
+  documents.clear(); documents.set('manual', manualMessage.item);
+  assert((await processCompendium()).skipped === 1 && manualCalls === 5, 'bulk reuses matching model/effort cache');
+  settings.reasoningEffort = 'max'; registered.get('reasoningEffort').onChange();
+  const bulkContent = await spellContent(manualMessage.item);
+  assert((await processCompendium()).completed === 1 && manualCalls === 6 && manualBodies[5].reasoning_effort === 'max' && (await cache.get(bulkContent.hash, bulkContent.sections))?.original, 'bulk miss isolated by saved effort');
+  assert((await processCompendium({ force: true })).completed === 1 && manualCalls === 7 && manualBodies[6].reasoning_effort === 'max', 'force run uses saved effort');
+  settings.autoRequest = true;
+  settings.retryOnce = true;
+  const liveEffort = msg('effort-retry', 'Only the chosen creatures can enter the magical barrier during this encounter.');
+  game.messages.set(liveEffort.id, liveEffort);
+  const liveEffortRoot = makeCard('Only the chosen creatures can enter the magical barrier during this encounter.');
+  let liveAttempts = 0;
+  const manualFetch = globalThis.fetch;
+  globalThis.fetch = async (...args) => {
+    if (++liveAttempts === 1) { manualBodies.push(JSON.parse(args[1].body)); return new Response('', { status: 503 }); }
+    return manualFetch(...args);
+  };
+  onCreateMessage(liveEffort); onRenderMessage(liveEffort, liveEffortRoot);
+  const liveEffortContent = await spellContent(liveEffort.item);
+  await until(async () => (await cache.get(liveEffortContent.hash, liveEffortContent.sections))?.original);
+  assert(liveAttempts === 2 && manualBodies.slice(-2).every(body => body.reasoning_effort === 'max'), 'live retry uses same saved effort');
+  const lateEffort = msg('late-effort', 'Only selected living creatures may cross this otherwise impassable barrier.');
+  game.messages.set(lateEffort.id, lateEffort);
+  const lateRoot = makeCard('Only selected living creatures may cross this otherwise impassable barrier.');
+  const lateContent = await spellContent(lateEffort.item);
+  manualGate = new Promise(resolve => { releaseManual = resolve; });
+  onCreateMessage(lateEffort); onRenderMessage(lateEffort, lateRoot);
+  await until(() => liveAttempts === 3);
+  settings.reasoningEffort = ''; registered.get('reasoningEffort').onChange();
+  releaseManual(); manualGate = undefined;
+  await pause();
+  assert(liveAttempts === 3 && await cache.get(lateContent.hash, lateContent.sections) === null && !marked(lateRoot), 'effort change cancels in-flight live without write or retry');
+  console.debug = originalDebug;
+  delete game.messages;
   document.getElementById('result').textContent = 'PASS';
 } catch (error) {
   document.getElementById('result').textContent = `FAIL: ${error.stack}`;

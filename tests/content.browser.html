@@ -60,7 +60,7 @@ try {
   assert(details[0].querySelector('.psh-summary-option-hint').textContent.includes('cold / water'), 'collapsed trait hints retained');
   assert(!/Trait[s]?: COLD|\(Cold\) Damage/.test(details[0].textContent) && details[0].textContent.includes('Trait: fire'), 'only redundant traits removed');
   assert(details[0].querySelector('ul ul li').textContent === 'Only foes.' && details[0].textContent.includes('Area: Area affects only foes.'), 'phase mechanics and nested bullets retained');
-  assert(details.at(-1).querySelector('p').textContent === 'Gargantuan; Speed 100 ft., climb 50 ft., fly 80 ft., swim 40 ft.', 'verbatim compact size and all four movement modes');
+  assert(details.at(-1).querySelector('p').textContent === 'Size: Gargantuan; Speed: 100 ft., climb 50 ft., fly 80 ft., swim 40 ft.', 'compact size and all four movement modes');
   assert(controls.every(node => root.querySelector('.psh-summary').contains(node)), 'all native controls moved, not cloned');
   const toggle = root.querySelector('.psh-summary-toggle');
   const bulk = root.querySelector('.psh-summary-expand');
@@ -194,7 +194,7 @@ try {
   const compare = await spellContent(item(compareRaw));
   root.innerHTML = compareRaw.replace(/@UUID\[([^\]]+)\]\{([^}]+)\}/g, '<a data-uuid="$1">$2</a>');
   const compareLinks = [...root.querySelectorAll('a')];
-  showSummary(root, compare, { sections: [{ id: 0, bullets: ['Blocked by {{0}} like {{1}}'] }, { id: 1, bullets: ['Caster only: End effect anytime.'] }] });
+  assert(showSummary(root, compare, { sections: [{ id: 0, bullets: ['Blocked by {{0}} like {{1}}'] }, { id: 1, bullets: ['Caster only: End effect anytime.'] }] }) === 'displayed', 'deterministic comparison status');
   assert(root.querySelector('.psh-summary')?.textContent.includes('Can be blocked by Shield, like the shards from Force Barrage.'), 'short source comparison protects link roles');
   assert([...root.querySelectorAll('a')][0] === compareLinks[1], 'source comparison uses reversed live links');
   clearSummary(root);
@@ -210,18 +210,92 @@ try {
     assert(root.querySelector('a') === embeddedLinks[1], 'embedded link roles from source');
     clearSummary(root);
   }
-  const combined = output(embedded);
-  combined.sections[0].bullets = ['Damage: 3d6 fire.', 'Blocked by {{0}} like {{1}}; lasts 2 rounds.'];
-  showSummary(root, embedded, combined);
-  assert(!root.querySelector('.psh-summary') && root.querySelector('a') === embeddedLinks[0], 'combined comparison falls back without dropping duration');
+  for (const bullets of [
+    ['Damage: 3d6 fire.', 'Blocked by {{0}} like {{1}}; lasts 2 rounds.'],
+    ['Like sparks from {{0}}', '> Blocked by {{1}}', 'Damage: 3d6 fire.'],
+    ['Damage: 3d6 fire; blocked by {{1}} like {{0}}', 'Duration: 2 rounds.'],
+    ['Blockable by {{0}}; compare {{1}}']
+  ]) {
+    const combined = output(embedded);
+    combined.sections[0].bullets = bullets;
+    combined.sections[1].bullets = ['Move 10 ft.'];
+    assert(showSummary(root, embedded, combined) === 'partial-original', 'unsafe comparison retains entire section but short useful phase displays');
+    const card = root.querySelector('.psh-summary');
+    assert(card.textContent.includes('Arrive Deal 3d6 fire damage. Like the sparks from a Flash, this can be blocked by the Ward spell. The flames last 2 rounds.'), 'verbatim source section without duplicate heading');
+    assert(card.textContent.includes('Move 10 ft.') && !card.textContent.includes('Duration:'), 'safe phase retained; no unsafe remnants');
+    assert([...card.querySelectorAll('a')].every((n, i) => n === embeddedLinks[i]), 'fallback preserves source control order');
+    root.querySelector('.psh-summary-toggle').click();
+    assert(root.querySelector('a') === embeddedLinks[0], 'fallback toggles original');
+    root.querySelector('.psh-summary-toggle').click();
+    assert(root.querySelector('.psh-summary') === card, 'fallback toggles back');
+    clearSummary(root);
+  }
+  const isolatedRaw = '<p>Like sparks from @UUID[Compendium.synthetic.Item.Flash]{Flash}, this can be blocked by @UUID[Compendium.synthetic.Item.Ward]{Ward} spell.</p>';
+  const isolated = await spellContent(item(isolatedRaw));
+  root.innerHTML = isolatedRaw.replace(/@UUID\[([^\]]+)\]\{([^}]+)\}/g, '<a data-uuid="$1">$2</a>');
+  const isolatedBefore = root.innerHTML;
+  assert(showSummary(root, isolated, { sections: [{ id: 0, bullets: ['Like {{0}}', 'Blockable by {{1}}'] }] }) === 'low-benefit', 'single ambiguous rule stays original');
+  assert(root.innerHTML === isolatedBefore, 'single fallback has no toggle');
+  const mixedRaw = '<p><strong>Arrive</strong> (fire) Deal @Damage[3d6[fire]] to foes. The sparks, like those from @UUID[Compendium.synthetic.Item.Flash]{Flash}, are blockable by @UUID[Compendium.synthetic.Item.Ward]{Ward}. Lasts 2 rounds.</p><p><strong>Depart</strong> Move @Template[burst|distance:10]{Area}.</p><p>Only allies can pass.</p>';
+  const mixed = await spellContent(item(mixedRaw));
+  root.innerHTML = mixedRaw.replace(/@UUID\[([^\]]+)\]\{([^}]+)\}/g, '<a data-uuid="$1">$2</a>').replace('@Damage[3d6[fire]]', '<a class="inline-damage">3d6 fire</a>').replace('@Template[burst|distance:10]{Area}', '<a data-effect-area>Area</a>');
+  const mixedNodes = [...root.querySelectorAll('a')];
+  const mixedBefore = root.innerHTML;
+  const mixedOutput = output(mixed);
+  mixedOutput.sections[0].bullets = ['Damage: {{0}}; blocked by {{1}} like {{2}}'];
+  assert(showSummary(root, mixed, mixedOutput) === 'low-benefit' && root.innerHTML === mixedBefore, 'fallback with only unchanged sections has no toggle');
+  mixedOutput.sections[2].bullets = ['Only allies pass.'];
+  assert(showSummary(root, mixed, mixedOutput) === 'partial-original', 'short common rewrite survives ambiguous source wording');
+  const mixedCard = root.querySelector('.psh-summary');
+  assert(mixedCard.querySelector('p').textContent === 'Arrive (fire) Deal 3d6 fire to foes. The sparks, like those from Flash, are blockable by Ward. Lasts 2 rounds.', 'all original phase mechanics and traits once');
+  assert(mixedNodes.every((node, i) => mixedCard.querySelectorAll('a')[i] === node) && root.scrollWidth <= root.clientWidth, 'inline damage, links and template remain native at 280px');
+  clearSummary(root);
+  mixedOutput.sections[0].bullets = ['Damage: {{0}}; Blocked by {{1}}'];
+  throws(() => showSummary(root, mixed, mixedOutput), 'fallback cannot bypass missing token validation');
+  assert(root.innerHTML === mixedBefore, 'invalid fallback leaves original intact');
+  const choiceCompareRaw = '<p>Choose one of the forms.</p><ul><li><p><strong>First</strong> Large; Speed 60 feet; <strong>Arrive</strong> (fire) Deal @Damage[3d6[fire]]. Like sparks from @UUID[Compendium.synthetic.Item.Flash]{Flash}, this can be blocked by @UUID[Compendium.synthetic.Item.Ward]{Ward} spell. <strong>Depart</strong> Move 10 feet.</p></li><li><p><strong>Second</strong> Speed 20 feet; <strong>Arrive</strong> Move 5 feet.</p></li></ul>';
+  const choiceCompare = await spellContent(item(choiceCompareRaw));
+  root.innerHTML = choiceCompareRaw.replace(/@UUID\[([^\]]+)\]\{([^}]+)\}/g, '<a data-uuid="$1">$2</a>').replace('@Damage[3d6[fire]]', '<a class="inline-damage">3d6 fire</a>');
+  const choiceLinks = [...root.querySelectorAll('a')];
+  const choiceModel = output(choiceCompare);
+  const arriveId = choiceCompare.sections.find(s => s.kind === 'phase').id;
+  choiceModel.sections[arriveId].bullets = ['Damage: {{0}}', 'Blocked by {{1}} like {{2}}'];
+  assert(showSummary(root, choiceCompare, choiceModel) === 'displayed', 'valid comparison inside choice phase');
+  let option = root.querySelector('details');
+  assert(option.querySelector('p').textContent === 'Size: Large; Speed: 60 ft.' && [...option.querySelectorAll('a')].every((n, i) => n === choiceLinks[[0, 2, 1][i]]), 'choice size and source-corrected controls');
+  clearSummary(root);
+  choiceModel.sections[arriveId].bullets = ['Damage: {{0}}', 'Like {{1}}', '> Blocked by {{2}}'];
+  choiceModel.sections[arriveId + 1].bullets = ['Move 10 ft.'];
+  assert(showSummary(root, choiceCompare, choiceModel) === 'partial-original', 'split comparison inside choice phase');
+  option = root.querySelector('details');
+  option.querySelector('summary').click();
+  assert(option.open && option.textContent.includes('Arrive (fire) Deal 3d6 fire. Like sparks from Flash, this can be blocked by Ward spell.') && option.textContent.includes('Move 10 ft.'), 'fallback stays in its original choice group');
+  assert([...option.querySelectorAll('a')].every((n, i) => n === choiceLinks[i]) && root.scrollWidth <= root.clientWidth, 'expanded fallback fits narrow chat with native controls');
+  clearSummary(root);
+  const formattedRaw = '<p><strong>Trigger:</strong> When a creature moves, it suffers the effects of @UUID[Compendium.synthetic.Item.Sting]{Sting}. On failure it falls; on critical failure it also drops its held items.</p>';
+  const formatted = await spellContent(item(formattedRaw));
+  root.innerHTML = formattedRaw.replace(/@UUID\[([^\]]+)\]\{([^}]+)\}/g, '<a data-uuid="$1">$2</a>');
+  const formatControl = root.querySelector('a');
+  assert(showSummary(root, formatted, { sections: [{ id: 0, bullets: ['Trigger: Creature moves', 'Effect: Effects of {{0}}', '> Failure — falls', '> Critical failure: drops held items also'] }] }) === 'displayed', 'formatted summary status');
+  assert(root.querySelector('strong.psh-trigger')?.textContent === 'Trigger:' && root.querySelectorAll('.psh-trigger').length === 1, 'trigger hook on label only');
+  assert(root.querySelector('.psh-summary').textContent.includes('Effect: Sting') && root.querySelector('a') === formatControl, 'compact effect with original control');
+  assert([...root.querySelectorAll('ul ul strong')].map(n => n.textContent).join('|') === 'Failure:|Critical Failure:', 'consistent nested outcome labels');
+  clearSummary(root);
+  const statsRaw = '<p><strong>Arrive</strong> Become Large with a Speed of 60 feet. On a failed save, take a penalty of 20 feet to Speed.</p><p><strong>Depart</strong> Move away at your normal Speed.</p>';
+  const stats = await spellContent(item(statsRaw));
+  root.innerHTML = statsRaw;
+  const statBullets = ['Size: Large; Speed 60 ft.', 'Speed 30 ft.', 'Speed: 40 ft.', 'Size: Huge; Speed 50 ft., fly 80 ft.', 'Failed save: Falls', 'Failure: –20-ft. penalty', 'Failure –20 ft.', 'Failure: -20 ft.', 'Failure — falls', 'Success - moves', 'Critical success. Unaffected', 'Failure to do so ends effect.', 'Increase Speed 10 ft.', 'Speed 60 creatures to safety.'];
+  assert(showSummary(root, stats, { sections: [{ id: 0, bullets: statBullets }, { id: 1, bullets: ['Move away.'] }] }) === 'displayed', 'stat formatting status');
+  assert([...root.querySelectorAll('.psh-summary li')].map(n => n.textContent).join('|') === ['Size: Large; Speed: 60 ft.', 'Speed: 30 ft.', 'Speed: 40 ft.', 'Size: Huge; Speed: 50 ft., fly 80 ft.', 'Failure: Falls', 'Failure: –20-ft. penalty', 'Failure –20 ft.', 'Failure: -20 ft.', 'Failure: falls', 'Success: moves', 'Critical Success: Unaffected', 'Failure to do so ends effect.', 'Increase Speed 10 ft.', 'Speed 60 creatures to safety.', 'Move away.'].join('|'), 'normalize stat and outcome labels only, preserving negatives and prose');
+  clearSummary(root);
   root.innerHTML = '<p>Only allies can pass.</p>';
   const concise = await spellContent(item(root.innerHTML));
   const before = root.innerHTML;
-  showSummary(root, concise, { original: true });
+  assert(showSummary(root, concise, { original: true }) === 'model-original', 'explicit original status');
   assert(root.innerHTML === before, 'explicit original has no toggle');
-  showSummary(root, concise, output(concise));
+  assert(showSummary(root, concise, output(concise)) === 'low-benefit', 'echo status');
   assert(root.innerHTML === before, 'echo remains original without toggle');
-  showSummary(root, concise, { sections: [{ id: 0, bullets: ['Only allies pass.'] }] });
+  assert(showSummary(root, concise, { sections: [{ id: 0, bullets: ['Only allies pass.'] }] }) === 'low-benefit', 'near-original status');
   assert(root.innerHTML === before, 'near-original remains original');
   result.textContent = 'PASS';
 } catch (error) {
