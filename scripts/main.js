@@ -1,5 +1,7 @@
 import { ID, DEFAULT_PROMPT, onCreateMessage, onRenderMessage, startLiveClock, onDesignationChange, refreshMarkerStyles, hasProviderKey, saveProviderKey, testProviderConnection } from './runtime.js';
 import { CacheMenu } from './menu.js';
+import { DEFAULT_SUMMARY_PROMPT } from './summary.js';
+import { onSummaryPromptChange } from './runtime.js';
 
 function supported() {
   return game.release.generation === 14 && game.system.id === 'pf2e' && /^8\./.test(game.system.version);
@@ -18,10 +20,23 @@ function renderProviderSettings(app, html) {
   const url = field('providerUrl'), model = field('model');
   if (!game.user?.isGM) {
     field('summaryMode')?.closest('.form-group')?.remove();
+    field('summaryPrompt')?.closest('.form-group')?.remove();
     // Keep client settings registered, but omit these fields from player forms.
     url?.closest('.form-group')?.remove();
     model?.closest('.form-group')?.remove();
     return;
+  }
+  const prompt = field('summaryPrompt');
+  if (prompt?.matches('input')) {
+    const textarea = document.createElement('textarea');
+    for (const { name, value } of prompt.attributes) {
+      if (name !== 'type' && name !== 'value') textarea.setAttribute(name, value);
+    }
+    textarea.rows = 6;
+    // Text inputs strip newlines from their value; recover the saved multiline text.
+    textarea.defaultValue = game.settings.get(ID, 'summaryPrompt') ?? prompt.defaultValue;
+    textarea.value = textarea.defaultValue;
+    prompt.replaceWith(textarea);
   }
   const anchor = model?.closest('.form-group');
   const form = model?.closest('form');
@@ -148,6 +163,10 @@ Hooks.once('init', () => {
   register('summaryMode', {
     name: 'Summarize spell cards', hint: 'AI rules bullets instead of highlights, for the designated GM. Save before using Spell Cache. Verify with Show original.',
     type: Boolean, default: false, onChange: safely(onDesignationChange)
+  });
+  register('summaryPrompt', {
+    name: 'Summary prompt', hint: 'Summary style only; rules safeguards always apply. Blank uses default. Regenerate with Process compendium or the next eligible new cast; saving makes no requests.',
+    type: String, default: DEFAULT_SUMMARY_PROMPT, onChange: safely(onSummaryPromptChange)
   });
   register('autoRequest', {
     name: 'Request AI results for new spells', hint: 'Off by default. The designated GM sends new, uncached spell descriptions to the provider. May cost money.',

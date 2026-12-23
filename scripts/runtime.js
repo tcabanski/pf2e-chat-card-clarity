@@ -1,4 +1,4 @@
-import { clearSummary, clearSummaries, showSummary, SUMMARY_PROMPT } from './summary.js';
+import { clearSummary, clearSummaries, showSummary, DEFAULT_SUMMARY_PROMPT } from './summary.js';
 import { spellContent, highlightClauses, clearHighlights } from './content.js';
 import { SpellCache } from './storage.js';
 import { requestClauses, validateProviderConfig, validateProviderUrl, validateProviderKey, ProviderAuthError } from './provider.js';
@@ -8,6 +8,8 @@ export const DEFAULT_PROMPT = 'Return a JSON array of sparse, exact verbatim cla
 export const cache = new SpellCache();
 const setting = name => game.settings.get(ID, name);
 export const summaryMode = () => setting('summaryMode') === true;
+const summaryStyle = () => setting('summaryPrompt')?.trim() || DEFAULT_SUMMARY_PROMPT;
+export function onSummaryPromptChange() { if (summaryMode()) onDesignationChange(); }
 let session = new AbortController();
 const clearCard = section => { clearSummary(section); clearHighlights(section); };
 export function isDesignatedGM() {
@@ -64,7 +66,7 @@ export function refreshMarkerStyles() {
 }
 function providerConfig() {
   const url = setting('providerUrl');
-  return { url, model: setting('model'), prompt: summaryMode() ? SUMMARY_PROMPT : setting('prompt'), key: savedKey(url) };
+  return { url, model: setting('model'), prompt: summaryMode() ? summaryStyle() : setting('prompt'), key: savedKey(url) };
 }
 function concurrency() { return Math.min(4, Math.max(1, Math.trunc(Number(setting('concurrency'))) || 1)); }
 
@@ -171,7 +173,7 @@ export async function processCompendium({ force = false, signal, onProgress = ()
         try {
           const item = await pack.getDocument(entry._id);
           signal?.throwIfAborted();
-          const content = await spellContent(item, mode);
+          const content = await spellContent(item, mode, config.prompt);
           if (content && !seen.has(content.hash)) {
             seen.add(content.hash);
             const cached = await cache.get(content.hash, content.text);
@@ -236,7 +238,7 @@ export function onCreateMessage(message) {
   prune(now);
   if (!visibleSpell(message) || !setting('autoRequest') || !isNewMessage(message, now, started)) return;
   if (recent.has(message.id)) return;
-  recent.set(message.id, { expires: now + LIVE_MS, attempted: false, content: spellContent(message.item, summaryMode()).catch(() => null) });
+  recent.set(message.id, { expires: now + LIVE_MS, attempted: false, content: spellContent(message.item, summaryMode(), summaryMode() ? summaryStyle() : undefined).catch(() => null) });
   // Creation and chat rendering may arrive in either order.
   const root = rendered.get(message.id)?.root.deref();
   if (root) onRenderMessage(message, root);
@@ -265,7 +267,7 @@ export function onRenderMessage(message, root) {
   const valid = () => !signal.aborted && summaryMode() === mode && generation.get(section) === token
     && root.querySelector(CARD) === section && visibleSpell(currentMessage());
   void (async () => {
-    const content = await spellContent(message.item, mode);
+    const content = await spellContent(message.item, mode, mode ? summaryStyle() : undefined);
     if (!content || !valid()) return;
     let clauses = await cache.get(content.hash, content.text);
     if (!valid()) return;
@@ -284,7 +286,7 @@ export function onRenderMessage(message, root) {
             };
             if (!await waitForConnection(eligibleCard)) return false;
             const current = currentMessage();
-            return current && (await spellContent(current.item, mode))?.hash === content.hash && eligibleCard()?.isConnected;
+            return current && (await spellContent(current.item, mode, mode ? summaryStyle() : undefined))?.hash === content.hash && eligibleCard()?.isConnected;
           } }).catch(error => {
             if (!signal.aborted && isDesignatedGM() && setting('autoRequest') && Date.now() - lastLiveNotice > 30_000) {
               lastLiveNotice = Date.now();
@@ -298,7 +300,7 @@ export function onRenderMessage(message, root) {
       }
       if (clauses === null && live.request) clauses = await live.request;
     }
-    if (clauses && valid() && paintable(section) && (await spellContent(currentMessage()?.item, mode))?.hash === content.hash && valid() && paintable(section)) {
+    if (clauses && valid() && paintable(section) && (await spellContent(currentMessage()?.item, mode, mode ? summaryStyle() : undefined))?.hash === content.hash && valid() && paintable(section)) {
       if (mode) showSummary(section, content, clauses);
       else { markerStyle(section); highlightClauses(section, clauses); }
     }

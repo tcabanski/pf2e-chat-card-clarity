@@ -55,9 +55,9 @@ function textRuns(root, rendered = false) {
   return { raw, runs };
 }
 
-import { summarySource } from './summary.js';
+import { summarySource, effectiveSummaryPrompt } from './summary.js';
 
-export async function spellContent(item, summary = false) {
+export async function spellContent(item, summary = false, style) {
   if (item?.type !== "spell") return null;
   const source = item.system?.description?.value;
   if (typeof source !== "string" || !source.trim()) return null;
@@ -71,7 +71,7 @@ export async function spellContent(item, summary = false) {
   // FNV-1a 64-bit cache fingerprint of the raw source, including markup/enricher changes.
   // Works on non-HTTPS Foundry servers too; this is not an authentication hash.
   let hash = 0xcbf29ce484222325n;
-  for (const byte of new TextEncoder().encode(source)) hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
+  for (const byte of new TextEncoder().encode(summary ? JSON.stringify([effectiveSummaryPrompt(style), source]) : source)) hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
   return { hash: (summary ? 's1:' : '') + hash.toString(16).padStart(16, "0"), text, ...summaryData };
 }
 

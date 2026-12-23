@@ -185,6 +185,9 @@ test('Foundry settings and hooks register only on supported version, with opt-in
     assert.equal(on.has('renderSettingsConfig'), true);
     assert.equal(settings.get('summaryMode').default, false);
     assert.equal(settings.get('summaryMode').scope, 'client');
+    assert.equal(settings.get('summaryPrompt').scope, 'client');
+    assert.equal(settings.get('summaryPrompt').name, 'Summary prompt');
+    assert.match(settings.get('summaryPrompt').default, /GM quick reference/);
     assert.equal(settings.get('autoRequest').default, false);
     assert.equal(settings.get('providerUrl').scope, 'client');
     assert.equal(settings.get('model').scope, 'client');

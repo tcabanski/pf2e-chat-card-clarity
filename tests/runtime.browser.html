@@ -4,9 +4,9 @@
 <link rel="stylesheet" href="../styles/highlighter.css">
 <pre id="result">RUNNING</pre>
 <script type="module">
-import { cache, startLiveClock, onCreateMessage, onRenderMessage, processCompendium, hasProviderKey, clearCache, saveImport, onDesignationChange } from '../scripts/runtime.js';
+import { cache, startLiveClock, onCreateMessage, onRenderMessage, processCompendium, hasProviderKey, clearCache, saveImport, onDesignationChange, onSummaryPromptChange } from '../scripts/runtime.js';
 import { spellContent } from '../scripts/content.js';
-import { showSummary, clearSummary } from '../scripts/summary.js';
+import { showSummary, clearSummary, DEFAULT_SUMMARY_PROMPT, effectiveSummaryPrompt } from '../scripts/summary.js';
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
 const settings = { gmId: 'test-gm', autoRequest: true, providerUrl: 'https://example.invalid/v1/chat/completions', model: 'synthetic', prompt: 'Exact clauses only.', concurrency: 2 };
 globalThis.game = { world: { id: 'test-world' }, user: { isGM: true, id: 'test-gm' }, settings: { get: (_, key) => settings[key] }, packs: new Map() };
@@ -65,7 +65,8 @@ try {
     form.innerHTML = `<div class="form-group"><select name="pf2e-spell-highlighter.gmId"><option value="">Disabled</option><option value="test-gm">Test GM</option><option value="other-gm">Other GM</option></select></div>
       <div class="form-group"><input name="pf2e-spell-highlighter.providerUrl" value="${settings.providerUrl}"></div>
       <div class="form-group"><input name="pf2e-spell-highlighter.model" value="${settings.model}"></div>`;
-    form.insertAdjacentHTML('beforeend', '<div class="form-group"><input type="checkbox" name="pf2e-spell-highlighter.summaryMode"></div>');
+    form.insertAdjacentHTML('beforeend', '<div class="form-group"><input type="checkbox" name="pf2e-spell-highlighter.summaryMode"></div><div class="form-group"><label for="summary-prompt">Summary prompt</label><div class="form-fields"><input id="summary-prompt" name="pf2e-spell-highlighter.summaryPrompt"></div></div>');
+    form.querySelector('#summary-prompt').defaultValue = settings.summaryPrompt ?? DEFAULT_SUMMARY_PROMPT;
     form.elements.namedItem('pf2e-spell-highlighter.gmId').value = settings.gmId;
     document.body.append(form);
     hooks.get('renderSettingsConfig')({}, form);
@@ -74,11 +75,22 @@ try {
   settings.gmId = '';
   game.user.isGM = false;
   let form = settingsForm();
-  assert(!form.querySelector('input[type=password], #psh-clear-key, #psh-test-connection, [name$=".providerUrl"], [name$=".model"], [name$=".summaryMode"]'), 'player has no provider or summary controls');
+  assert(!form.querySelector('input[type=password], #psh-clear-key, #psh-test-connection, [name$=".providerUrl"], [name$=".model"], [name$=".summaryMode"], [name$=".summaryPrompt"]'), 'player has no provider or summary controls');
   form.remove();
   game.user.isGM = true;
   form = settingsForm();
   assert(form.querySelector('[name$=".summaryMode"]'), 'GM can choose summary mode before designation');
+  const prompt = form.querySelector('#summary-prompt');
+  assert(prompt instanceof HTMLTextAreaElement && prompt.value === DEFAULT_SUMMARY_PROMPT && prompt.labels.length === 1, 'GM receives labeled editable default textarea');
+  prompt.focus();
+  assert(document.activeElement === prompt, 'prompt keyboard focus');
+  prompt.value = 'Custom style\nUse fragments';
+  assert(new FormData(form).get(prompt.name) === prompt.value, 'native form preserves multiline prompt');
+  for (const width of [320, 1280]) {
+    form.style.width = `${width}px`;
+    assert(prompt.scrollWidth <= prompt.clientWidth && prompt.getBoundingClientRect().width <= width, 'prompt fits narrow and wide form');
+  }
+  form.style.width = '';
   let password = form.querySelector('input[type=password]');
   assert(password && !password.name && !password.value, 'masked, unnamed blank key field');
   const endpoint = form.elements.namedItem('pf2e-spell-highlighter.providerUrl');
@@ -310,13 +322,13 @@ try {
   await cache.put(highlight.hash, highlight.text, ['Only allies can pass.']);
   settings.summaryMode = true;
   onDesignationChange();
-  const bullets = ['Only allies can pass.', 'Use {{0}}, {{1}}, {{2}}, {{3}}, {{4}}, {{5}} and {{6}}.'];
+  const bullets = ['Only allies can pass.', '> Use: {{0}}, {{1}}, {{2}}, {{3}}.', '> Then: {{4}}, {{5}} and {{6}}.'];
   let output = bullets;
   globalThis.fetch = async (_url, options) => {
     calls++;
     const { messages } = JSON.parse(options.body);
     const data = JSON.parse(messages[1].content);
-    assert(messages[0].content.includes('Preserve ALL mechanical effects') && messages[0].content.includes('completeness and scanability over length') && messages[0].content.includes('one ruling per bullet') && messages[0].content.includes('Heightened (+1):') && messages[0].content.includes('repeat its display label'), 'fixed summary prompt prioritizes complete labeled rulings without repeating controls');
+    assert(messages[0].content === effectiveSummaryPrompt(settings.summaryPrompt), 'provider receives current style and fixed guardrails');
     assert(!JSON.stringify(data).includes('private synthetic note') && !JSON.stringify(data).includes('<a '), 'summary sends no HTML or GM notes');
     return Response.json({ choices: [{ message: { content: JSON.stringify(output) } }] });
   };
@@ -355,6 +367,8 @@ try {
   toggle.focus();
   assert(document.activeElement === toggle, 'keyboard focusable');
   assert(section.querySelector('.psh-summary').scrollWidth <= section.clientWidth, 'bullets fit compact card');
+  const children = section.querySelector('.psh-summary > li > ul');
+  assert(children?.children.length === 2 && children.querySelector('li > strong').textContent === 'Use:' && children.contains(nodes[0]), 'semantic sibling qualifications retain bold labels and controls');
   assert(section.firstChild === originalNodes[0] && section.childNodes[1] === originalNodes[1], 'stats through divider unchanged');
   assert(!paragraph.isConnected && nodes.every(node => section.querySelector('.psh-summary').contains(node)), 'exact controls moved into summary');
   for (const node of [...nodes, nested]) node.click();
@@ -499,6 +513,36 @@ try {
   await until(() => unchangedRoot.querySelector('.psh-summary'));
   const unchangedBulk = await processCompendium();
   assert(unchangedRoot.querySelector('.psh-summary li').textContent === output[0] && unchangedBulk.skipped === 2 && unchangedBulk.completed === 0 && calls === beforeEdit + 2, 'unchanged cast and normal bulk reuse cached summaries');
+  // Style variants coexist with old summary and highlight entries.
+  const style = 'Custom style\nUse fragments', oldHash = `s1:${(await spellContent(plain.item)).hash}`;
+  await cache.put(oldHash, markupEdit.text, ['Old style']);
+  const custom = await spellContent(plain.item, true, style);
+  assert(custom.hash !== markupEdit.hash && custom.hash !== oldHash && markupEdit.hash !== oldHash, 'style and upgrade change summary identity');
+  assert((await spellContent(plain.item, true, ' ')).hash === markupEdit.hash && (await spellContent(plain.item, false, style)).hash === oldHash.slice(3), 'blank default and unchanged highlight identity');
+  const beforeStyle = calls;
+  settings.summaryPrompt = style; onSummaryPromptChange();
+  onRenderMessage(plain, unchangedRoot); await pause();
+  assert(calls === beforeStyle && !unchangedRoot.querySelector('.psh-summary') && await cache.get(custom.hash, custom.text) === null, 'saving style and rendering history never requests');
+  documents.clear(); documents.set('plain', plain.item);
+  assert((await processCompendium()).completed === 1 && calls === beforeStyle + 1, 'custom style sent in ordinary bulk');
+  const customLive = msg('custom-live', 'Only a new target can pass.');
+  const customRoot = makeCard('Only a new target can pass.');
+  onCreateMessage(customLive); onRenderMessage(customLive, customRoot);
+  await until(() => customRoot.querySelector('.psh-summary'));
+  assert(calls === beforeStyle + 2 && await cache.get((await spellContent(customLive.item, true, style)).hash, 'Only a new target can pass.'), 'custom live result uses same style identity');
+  let releaseStyle;
+  const styleGate = new Promise(resolve => { releaseStyle = resolve; });
+  globalThis.fetch = async (...args) => { const response = await summaryFetch(...args); await styleGate; return response; };
+  const pending = msg('stale-style', 'Only a stale target can pass.');
+  const pendingRoot = makeCard('Only a stale target can pass.');
+  onCreateMessage(pending); onRenderMessage(pending, pendingRoot);
+  await until(() => calls === beforeStyle + 3);
+  settings.summaryPrompt = ''; onSummaryPromptChange(); releaseStyle(); await pause();
+  const pendingContent = await spellContent(pending.item, true, style);
+  assert(!pendingRoot.querySelector('.psh-summary') && await cache.get(pendingContent.hash, pendingContent.text) === null, 'style change aborts stale requests');
+  globalThis.fetch = summaryFetch;
+  assert((await processCompendium()).skipped === 1 && calls === beforeStyle + 3 && await cache.get(oldHash, markupEdit.text), 'reverting style reuses existing cache and preserves old entries');
+  assert(!JSON.stringify(await cache.exportData()).includes(style), 'export omits summary style');
   document.getElementById('result').textContent = 'PASS';
 } catch (error) {
   document.getElementById('result').textContent = `FAIL: ${error.stack}`;

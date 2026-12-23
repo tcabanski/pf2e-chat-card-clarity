@@ -100,7 +100,10 @@ test('summary keys roundtrip separately and revalidate against source tokens', a
   assert.equal(await cache.count(false), 1);
   assert.equal(await cache.importData(exported), 1);
   assert.deepEqual(await cache.get(summaryId, 'Use {{0}}.'), ['Use {{0}}.']);
-  await assert.rejects(cache.importData({ version: 2, entries: [{ hash: `s1:${hash(2)}`, clauses: ['{{1}}'] }] }));
+  for (const clauses of [['{{1}}'], ['> Orphan'], ['Parent', '> > Deep'], ['Parent', '> <img>']]) {
+    await assert.rejects(cache.importData({ version: 2, entries: [{ hash: `s1:${hash(2)}`, clauses }] }));
+  }
+  assert.equal(await cache.importData({ version: 2, entries: [{ hash: `s1:${hash(2)}`, clauses: ['Parent', '> Use {{0}}'] }] }), 1);
   await assert.rejects(cache.importData({ version: 1, entries: [{ hash: summaryId, clauses: ['{{0}}'] }] }));
 });
 

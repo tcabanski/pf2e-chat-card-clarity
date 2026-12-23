@@ -1,4 +1,4 @@
-import { SUMMARY_PROMPT, validateSummary } from './summary.js';
+import { effectiveSummaryPrompt, validateSummary } from './summary.js';
 import { validateClauses } from './content.js';
 
 const TIMEOUT_MS = 30_000;
@@ -82,7 +82,7 @@ export async function requestClauses(text, config, signal, summary) {
       headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
       body: JSON.stringify({
         model,
-        messages: [{ role: 'system', content: summary ? SUMMARY_PROMPT : prompt }, { role: 'user', content: summary ? JSON.stringify({ description: text, context: summary.context }) : text }],
+        messages: [{ role: 'system', content: summary ? effectiveSummaryPrompt(prompt) : prompt }, { role: 'user', content: summary ? JSON.stringify({ description: text, context: summary.context }) : text }],
         max_tokens: 4096,
         stream: false,
       }),

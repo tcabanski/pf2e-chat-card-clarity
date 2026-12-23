@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTags, validateSummary } from '../scripts/summary.js';
+import { parseTags, validateSummary, effectiveSummaryPrompt, DEFAULT_SUMMARY_PROMPT } from '../scripts/summary.js';
 import { requestClauses } from '../scripts/provider.js';
 
 test('balanced tags retain all labels and nested formulas in order', () => {
@@ -17,17 +17,27 @@ test('summary output requires ordered exact tokens and plain nonempty strings', 
   for (const bad of [[], null, {}, 'abc', [null], [' '], ['{{0}}'], ['{{1}} {{0}}'], ['{{0}} {{0}} {{1}}'], ['{{0}} {{1}} {{2}}'], ['{{0}} {{01}}'], ['{{0}} {{1}} {2}'], ['{{0}} {{1}} <img>'], ['{{0}} {{1}} @Check[x]'], ['{{0}} {{1}} [[/r 1d6]]']]) assert.throws(() => validateSummary(bad, text));
 });
 
-test('summary request uses fixed prompt and sends only descriptor and context', async t => {
+test('nested summary qualifications allow siblings but reject orphan, empty, deeper and unsafe bullets', () => {
+  const bullets = ['Chain: {{0}}', '> Target: {{1}}', '> Range: ≤30 ft.', 'Damage: +1d12'];
+  assert.deepEqual(validateSummary(bullets, '{{0}} {{1}}'), bullets);
+  assert.deepEqual(validateSummary(bullets), bullets);
+  for (const bad of [['> Orphan'], ['Parent', '> '], ['Parent', '> > Deep'], ['Parent', '>  Space'], ['Parent', '> <img>'], ['Parent', '> @Foo-bar[x]'], ['Parent', '> **Bold**'], ['Parent', '> {{1}}']]) assert.throws(() => validateSummary(bad));
+  assert.equal(effectiveSummaryPrompt('  '), effectiveSummaryPrompt(DEFAULT_SUMMARY_PROMPT));
+});
+
+test('summary request uses custom style with fixed guardrails and sends only descriptor and context', async t => {
   const text = 'Use {{0}}.';
   const context = [{ id: '{{0}}', type: 'Check', value: 'reflex' }];
   let result = ['Attempt {{0}}.'];
   t.mock.method(globalThis, 'fetch', async (_url, options) => {
     const { messages } = JSON.parse(options.body);
+    assert.match(messages[0].content, /^Custom style\n\nReturn only a JSON array/);
     assert.match(messages[0].content, /Preserve ALL mechanical effects/);
+    assert.match(messages[0].content, /exactly once in original order/);
     assert.deepEqual(JSON.parse(messages[1].content), { description: text, context });
     return Response.json({ choices: [{ message: { content: JSON.stringify(result) } }] });
   });
-  const config = { url: 'https://example.invalid/chat', model: 'mock', prompt: 'Not the summary prompt' };
+  const config = { url: 'https://example.invalid/chat', model: 'mock', prompt: 'Custom style' };
   assert.deepEqual(await requestClauses(text, config, undefined, { context, tokens: ['private data'] }), result);
   result = ['Omitted token.'];
   await assert.rejects(requestClauses(text, config, undefined, { context }));
