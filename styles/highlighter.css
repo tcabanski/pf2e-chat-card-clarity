@@ -132,3 +132,11 @@
     font-size: 16px;
   }
 }
+
+/* Keep the native PF2e chat typography and controls. */
+.psh-summary { margin: .25em 0; padding-inline-start: 1.25em; overflow-wrap: anywhere; }
+.psh-summary li { margin-block: .2em; line-height: 1.4; }
+button.psh-summary-toggle { display: block; width: auto; max-width: 100%; min-height: 32px; height: auto; margin: .25em 0; padding: 2px 8px; font: inherit; color: inherit; background: transparent; border: 0; text-decoration: underline; cursor: pointer; white-space: normal; }
+.pf2e.chat-card button.psh-summary-toggle:is(:hover, :focus) { color: inherit; background: transparent; text-shadow: none; box-shadow: none; }
+.pf2e.chat-card button.psh-summary-toggle:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+@media (any-pointer: coarse) { button.psh-summary-toggle { min-height: 44px; min-width: 44px; } }

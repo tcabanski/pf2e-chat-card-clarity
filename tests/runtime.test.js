@@ -183,6 +183,8 @@ test('Foundry settings and hooks register only on supported version, with opt-in
     game.user = game.users[0];
     game.settings.get = () => 'gm';
     assert.equal(on.has('renderSettingsConfig'), true);
+    assert.equal(settings.get('summaryMode').default, false);
+    assert.equal(settings.get('summaryMode').scope, 'client');
     assert.equal(settings.get('autoRequest').default, false);
     assert.equal(settings.get('providerUrl').scope, 'client');
     assert.equal(settings.get('model').scope, 'client');

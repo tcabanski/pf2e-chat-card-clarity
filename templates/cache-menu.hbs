@@ -2,7 +2,7 @@
   {{#if allowed}}
     <section>
       <h2>Process spell compendium</h2>
-      <p>Cached entries (last checked): <strong data-value="count">—</strong></p>
+      <p>Active mode: <strong data-value="mode">—</strong><br>Cached entries in this mode: <strong data-value="count">—</strong></p>
       <p>Process missing or changed spells; skip current results. Rerun to resume or retry uncached failures.</p>
       <div class="psh-actions">
         <button type="button" data-action="process" data-idle>Process compendium</button>
@@ -21,10 +21,10 @@
     </section>
     <section>
       <h2>Manage cache files</h2>
-      <p>The cache is shared across worlds on this Foundry server in this browser. JSON exports contain cached spell clauses, not your API key.</p>
+      <p>The cache is shared across worlds on this Foundry server in this browser. JSON exports contain cached highlights and summaries, not your API key.</p>
       <div class="psh-actions">
         <button type="button" data-action="export" data-idle>Export JSON</button>
-        <button type="button" data-action="clear" data-idle>Clear cache</button>
+        <button type="button" data-action="clear" data-idle>Clear highlights</button>
       </div>
       <label class="psh-field">
         Import cache JSON

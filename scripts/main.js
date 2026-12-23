@@ -17,6 +17,7 @@ function renderProviderSettings(app, html) {
   const field = name => html.querySelector(`[name="${ID}.${name}"]`);
   const url = field('providerUrl'), model = field('model');
   if (!game.user?.isGM) {
+    field('summaryMode')?.closest('.form-group')?.remove();
     // Keep client settings registered, but omit these fields from player forms.
     url?.closest('.form-group')?.remove();
     model?.closest('.form-group')?.remove();
@@ -144,8 +145,12 @@ Hooks.once('init', () => {
       ['', 'Disabled'], ...(game.users?.filter(user => user.isGM).map(user => [user.id, user.name]) ?? [])
     ]) })
   });
+  register('summaryMode', {
+    name: 'Summarize spell cards', hint: 'AI rules bullets instead of highlights, for the designated GM. Save before using Spell Cache. Verify with Show original.',
+    type: Boolean, default: false, onChange: safely(onDesignationChange)
+  });
   register('autoRequest', {
-    name: 'Request highlights for new spells', hint: 'Off by default. The designated GM sends new, uncached spell descriptions to the provider. May cost money.',
+    name: 'Request AI results for new spells', hint: 'Off by default. The designated GM sends new, uncached spell descriptions to the provider. May cost money.',
     scope: 'world', type: Boolean, default: false
   });
   register('providerUrl', {
@@ -154,17 +159,17 @@ Hooks.once('init', () => {
   });
   register('model', { name: 'Provider model', hint: 'Browser-local model identifier accepted by your endpoint.', type: String, default: '' });
   register('prompt', {
-    name: 'Clause selection prompt', hint: 'Require a JSON array of exact clauses or []. After prompt or model changes, Force reprocess to replace cache.',
+    name: 'Clause selection prompt', hint: 'Highlights only. Require a JSON array of exact clauses or []. After prompt or model changes, Force reprocess to replace cache.',
     type: String, default: DEFAULT_PROMPT
   });
-  register('color', { name: 'Marker color', hint: 'Hex color, such as #ffeb00.', type: String, default: '#ffeb00', onChange: safely(refreshMarkerStyles) });
+  register('color', { name: 'Marker color', hint: 'Highlights only. Hex color, such as #ffeb00.', type: String, default: '#ffeb00', onChange: safely(refreshMarkerStyles) });
   register('opacity', {
-    name: 'Marker opacity', hint: 'Keep spell text readable.', type: Number, default: 0.3,
+    name: 'Marker opacity', hint: 'Highlights only. Keep spell text readable.', type: Number, default: 0.3,
     range: { min: 0.05, max: 0.5, step: 0.05 }, onChange: safely(refreshMarkerStyles)
   });
   register('concurrency', { name: 'Concurrent requests', hint: 'Shared limit for live and compendium requests.', type: Number, default: 2, range: { min: 1, max: 4, step: 1 } });
   game.settings.registerMenu(ID, 'cache', {
-    name: 'Spell Cache', label: 'Open Spell Cache', hint: 'Process the spell compendium or transfer cached highlights.',
+    name: 'Spell Cache', label: 'Open Spell Cache', hint: 'Process the spell compendium or transfer cached spell results.',
     icon: 'fa-solid fa-highlighter', type: CacheMenu, restricted: true
   });
   Hooks.on('renderSettingsConfig', safely(renderProviderSettings));

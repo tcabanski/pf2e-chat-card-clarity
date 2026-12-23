@@ -1,11 +1,11 @@
-import { cache, isDesignatedGM, processCompendium, saveImport, clearCache } from "./runtime.js";
+import { cache, isDesignatedGM, summaryMode, processCompendium, saveImport, clearCache } from "./runtime.js";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 
 export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
   static DEFAULT_OPTIONS = {
     classes: ["psh-cache-menu"],
-    window: { title: "Spell Highlight Cache", resizable: true },
+    window: { title: "Spell Cache", resizable: true },
     position: { width: 460, height: "auto" },
     actions: {
       process() { return this.#process(false); },
@@ -54,6 +54,10 @@ export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
       const node = root.querySelector(`[data-value="${name}"]`);
       if (node && node.textContent !== String(value)) node.textContent = value;
     };
+    const mode = summaryMode();
+    update("mode", mode ? "Summaries" : "Highlights");
+    const clear = root.querySelector('[data-action="clear"]');
+    if (clear) clear.textContent = mode ? "Clear summaries" : "Clear highlights";
     if (!allowed) update("count", "—");
     for (const [area, status] of Object.entries(this.#status)) {
       update(`${area}-status`, allowed ? status : "Only the designated GM can manage this cache. Reopen this menu after changing designation.");
@@ -72,8 +76,9 @@ export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
     if (!isDesignatedGM() || !this.element?.isConnected) return;
     const node = this.element.querySelector('[data-value="count"]');
     if (!node) return;
-    const count = await cache.count().catch(() => "Unavailable");
-    if (isDesignatedGM() && node.isConnected) node.textContent = count;
+    const mode = summaryMode();
+    const count = await cache.count(mode).catch(() => "Unavailable");
+    if (isDesignatedGM() && node.isConnected && summaryMode() === mode) node.textContent = count;
   }
 
   async #run(area, failure, task) {
@@ -105,12 +110,13 @@ export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
 
   #process(force) {
     return this.#run("process", `Processing stopped with an error. Check the provider, API key in module settings, and connection, then retry. ${force ? "Rerun Force reprocess in this session to resume pending work." : "Normal processing resumes pending work."}`, async () => {
+      const mode = summaryMode();
       const confirmed = await this.#confirm(
-        force ? "Force reprocess all spells?" : "Process compendium?",
+        `${force ? "Force reprocess" : "Process"} ${mode ? "summaries" : "highlights"}?`,
         `<p>${force ? "This sends even already cached spells for reprocessing and may replace their cached results. If interrupted, rerun Force reprocess with unchanged provider settings in this page session to resume. After reload, force starts over." : "This processes missing or changed spells and retries uncached failures; current cache entries are skipped."}</p><p>Spell descriptions will be sent to the configured AI provider. Requests may consume paid API credits. Confirm you have permission to share this content.</p>`,
         force ? "Force reprocess" : "Process compendium"
       );
-      if (!confirmed) return;
+      if (!confirmed || mode !== summaryMode()) return;
       const controller = this.#controller = new AbortController();
       this.#progress = {};
       this.#status.process = "Processing compendium…";
@@ -148,7 +154,8 @@ export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
 
   #clear() {
     return this.#run("files", "Could not clear the cache. Wait for active requests to finish, then try again.", async () => {
-      if (!await this.#confirm("Clear spell cache?", "<p>This deletes all cached spell results for this Foundry server in this browser, across worlds. Export a backup first if you might need it. Rebuilding may incur API costs.</p>", "Clear cache")) return;
+      const mode = summaryMode();
+      if (!await this.#confirm("Clear spell cache?", `<p>This deletes cached ${mode ? "summaries" : "highlights"} across worlds on this Foundry server in this browser. The other mode is retained. Export a backup first if needed. Rebuilding may incur API costs.</p>`, "Clear cache") || mode !== summaryMode()) return;
       await clearCache();
       this.#progress = {};
       this.#status.process = "No compendium run since the cache was cleared.";

@@ -37,6 +37,7 @@ function memoryIDB() {
             getAll: () => operation(() => Array.from(rows.values())),
             count: () => operation(() => rows.size),
             clear: () => operation(() => rows.clear()),
+            delete: key => operation(() => rows.delete(key)),
           };
           return tx;
         },
@@ -82,6 +83,25 @@ test('cache is lazy, persistent, minimal, revalidated and merges imports atomica
   assert.equal(await lazy.get(hash(4), text), null);
   await lazy.clear();
   assert.equal(await lazy.count(), 0);
+});
+
+test('summary keys roundtrip separately and revalidate against source tokens', async t => {
+  const original = globalThis.indexedDB;
+  globalThis.indexedDB = memoryIDB();
+  t.after(() => { if (original === undefined) delete globalThis.indexedDB; else globalThis.indexedDB = original; });
+  const cache = new SpellCache(), id = hash(1), summaryId = `s1:${id}`;
+  await cache.put(id, text, [clause]);
+  await cache.put(summaryId, 'Use {{0}}.', ['Use {{0}}.']);
+  assert.equal(await cache.get(summaryId, 'Use {{0}} and {{1}}.'), null);
+  const exported = await cache.exportData();
+  assert.equal(exported.version, 2);
+  assert.equal(await cache.count(true), 1);
+  await cache.clear(true);
+  assert.equal(await cache.count(false), 1);
+  assert.equal(await cache.importData(exported), 1);
+  assert.deepEqual(await cache.get(summaryId, 'Use {{0}}.'), ['Use {{0}}.']);
+  await assert.rejects(cache.importData({ version: 2, entries: [{ hash: `s1:${hash(2)}`, clauses: ['{{1}}'] }] }));
+  await assert.rejects(cache.importData({ version: 1, entries: [{ hash: summaryId, clauses: ['{{0}}'] }] }));
 });
 
 test('provider config accepts only safe endpoints and does not expose invalid values', () => {

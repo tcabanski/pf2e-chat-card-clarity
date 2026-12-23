@@ -1,3 +1,4 @@
+import { clearSummary, clearSummaries, showSummary, SUMMARY_PROMPT } from './summary.js';
 import { spellContent, highlightClauses, clearHighlights } from './content.js';
 import { SpellCache } from './storage.js';
 import { requestClauses, validateProviderConfig, validateProviderUrl, validateProviderKey, ProviderAuthError } from './provider.js';
@@ -6,6 +7,9 @@ export const ID = 'pf2e-spell-highlighter';
 export const DEFAULT_PROMPT = 'Return a JSON array of sparse, exact verbatim clauses from the spell description containing easily overlooked adjudication rules, limits, exceptions, targets, timing, or interactions. Exclude flavor and routine damage, saves, and conditions. Return [] if none. No explanations, paraphrases, or Markdown.';
 export const cache = new SpellCache();
 const setting = name => game.settings.get(ID, name);
+export const summaryMode = () => setting('summaryMode') === true;
+let session = new AbortController();
+const clearCard = section => { clearSummary(section); clearHighlights(section); };
 export function isDesignatedGM() {
   return Boolean(game.user?.isGM && game.user.id === setting('gmId') && setting('gmId'));
 }
@@ -44,21 +48,23 @@ export async function testProviderConnection(url, model, value, clear = false) {
   requireProviderGM();
 }
 export function onDesignationChange() {
-  if (isDesignatedGM()) return;
+  session.abort();
+  session = new AbortController();
   recent.clear();
+  clearSummaries();
   for (const { root } of rendered.values()) {
     const section = root.deref()?.querySelector(CARD);
-    if (section) clearHighlights(section);
+    if (section) clearCard(section);
   }
   rendered.clear();
-  for (const section of document.querySelectorAll(CARD)) clearHighlights(section);
+  for (const section of document.querySelectorAll(CARD)) clearCard(section);
 }
 export function refreshMarkerStyles() {
   if (isDesignatedGM()) for (const section of document.querySelectorAll(CARD)) markerStyle(section);
 }
 function providerConfig() {
   const url = setting('providerUrl');
-  return { url, model: setting('model'), prompt: setting('prompt'), key: savedKey(url) };
+  return { url, model: setting('model'), prompt: summaryMode() ? SUMMARY_PROMPT : setting('prompt'), key: savedKey(url) };
 }
 function concurrency() { return Math.min(4, Math.max(1, Math.trunc(Number(setting('concurrency'))) || 1)); }
 
@@ -91,7 +97,7 @@ export class RequestQueue {
 const queue = new RequestQueue(concurrency);
 let bulk = false;
 let forceBulk = false;
-let forceRun;
+const forceRuns = new Map();
 let maintenance = false;
 function requireGM() { if (!isDesignatedGM()) throw new Error('Select this GM in world settings first.'); }
 async function maintain(task) {
@@ -100,10 +106,12 @@ async function maintain(task) {
   maintenance = true;
   try { return await task(); } finally { maintenance = false; }
 }
-export const clearCache = () => maintain(async () => { await cache.clear(); forceRun = undefined; });
+export const clearCache = () => maintain(async () => { const mode = summaryMode(); await cache.clear(mode); forceRuns.delete(mode); });
 export const saveImport = data => maintain(() => cache.importData(data));
 
 function obtain(content, config, { force = false, signal, liveCheck } = {}) {
+  const modeSignal = session.signal;
+  signal = signal ? AbortSignal.any([signal, modeSignal]) : modeSignal;
   return queue.run(content.hash, async () => {
     signal?.throwIfAborted();
     requireGM();
@@ -115,9 +123,10 @@ function obtain(content, config, { force = false, signal, liveCheck } = {}) {
     signal?.throwIfAborted();
     requireGM();
     if (liveCheck && !await liveCheck()) throw new Error('Automatic request no longer eligible.');
+    signal.throwIfAborted();
     requireGM();
     if (config.url !== setting('providerUrl') || config.key !== savedKey(config.url)) throw new Error('Provider URL or API key changed. Retry with current settings.');
-    const clauses = await requestClauses(content.text, config, signal);
+    const clauses = await requestClauses(content.text, config, signal, content.context ? content : undefined);
     signal?.throwIfAborted();
     requireGM();
     await cache.put(content.hash, content.text, clauses);
@@ -128,10 +137,11 @@ function obtain(content, config, { force = false, signal, liveCheck } = {}) {
 export async function processCompendium({ force = false, signal, onProgress = () => {} } = {}) {
   requireGM();
   if (bulk || maintenance || (force && queue.busy)) throw new Error('Another cache operation is in progress.');
+  const mode = summaryMode();
   const config = providerConfig();
   validateProviderConfig(config);
   const stop = new AbortController();
-  signal = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
+  signal = AbortSignal.any([session.signal, stop.signal, ...(signal ? [signal] : [])]);
   bulk = true;
   forceBulk = force;
   try {
@@ -146,9 +156,13 @@ export async function processCompendium({ force = false, signal, onProgress = ()
     const seen = new Set();
     // ponytail: force-run checkpoints survive menu closure but not page reload.
     // Persist a processing revision only if cross-session force resume is needed.
+    let forceRun = forceRuns.get(mode);
     if (force) {
       const revision = JSON.stringify([config.url, config.model, config.prompt]);
-      if (forceRun?.revision !== revision) forceRun = { revision, completed: new Set() };
+      if (forceRun?.revision !== revision) {
+        forceRun = { revision, completed: new Set() };
+        forceRuns.set(mode, forceRun);
+      }
     }
     const worker = async () => {
       while (!signal?.aborted && isDesignatedGM() && next < entries.length) {
@@ -157,7 +171,7 @@ export async function processCompendium({ force = false, signal, onProgress = ()
         try {
           const item = await pack.getDocument(entry._id);
           signal?.throwIfAborted();
-          const content = await spellContent(item);
+          const content = await spellContent(item, mode);
           if (content && !seen.has(content.hash)) {
             seen.add(content.hash);
             const cached = await cache.get(content.hash, content.text);
@@ -181,7 +195,7 @@ export async function processCompendium({ force = false, signal, onProgress = ()
       }
     };
     await Promise.all(Array.from({ length: concurrency() }, worker));
-    if (force && !progress.failed && !progress.pending) forceRun = undefined;
+    if (force && !progress.failed && !progress.pending) forceRuns.delete(mode);
     return { ...progress };
   } finally { bulk = false; forceBulk = false; }
 }
@@ -203,7 +217,7 @@ export function isNewMessage(message, now, readyAt) {
   return Number.isFinite(stamp) && stamp >= readyAt && stamp >= now - LIVE_MS && stamp <= now + 5000;
 }
 function visibleSpell(message) {
-  return isDesignatedGM() && message.visible && message.isContentVisible && !message.isRoll && message.item?.type === 'spell';
+  return isDesignatedGM() && message?.visible && message.isContentVisible && !message.isRoll && message.item?.type === 'spell';
 }
 function paintable(section) {
   return section && !section.closest('[hidden], [aria-hidden="true"]');
@@ -222,7 +236,7 @@ export function onCreateMessage(message) {
   prune(now);
   if (!visibleSpell(message) || !setting('autoRequest') || !isNewMessage(message, now, started)) return;
   if (recent.has(message.id)) return;
-  recent.set(message.id, { expires: now + LIVE_MS, attempted: false, content: spellContent(message.item).catch(() => null) });
+  recent.set(message.id, { expires: now + LIVE_MS, attempted: false, content: spellContent(message.item, summaryMode()).catch(() => null) });
   // Creation and chat rendering may arrive in either order.
   const root = rendered.get(message.id)?.root.deref();
   if (root) onRenderMessage(message, root);
@@ -245,31 +259,34 @@ export function onRenderMessage(message, root) {
   rendered.set(message.id, { root: new WeakRef(root), expires: now + LIVE_MS });
   const token = {};
   generation.set(section, token);
-  clearHighlights(section);
+  clearCard(section);
+  const mode = summaryMode(), signal = session.signal;
+  const currentMessage = () => game.messages ? game.messages.get(message.id) : message;
+  const valid = () => !signal.aborted && summaryMode() === mode && generation.get(section) === token
+    && root.querySelector(CARD) === section && visibleSpell(currentMessage());
   void (async () => {
-    const content = await spellContent(message.item);
-    if (!content || generation.get(section) !== token || !visibleSpell(message)) return;
+    const content = await spellContent(message.item, mode);
+    if (!content || !valid()) return;
     let clauses = await cache.get(content.hash, content.text);
-    if (generation.get(section) !== token || !visibleSpell(message)) return;
+    if (!valid()) return;
     const live = recent.get(message.id);
     if (live && live.expires >= Date.now() && paintable(section) && (await live.content)?.hash === content.hash) {
-      if (generation.get(section) !== token || !visibleSpell(message) || !paintable(section)) return;
+      if (!valid() || !paintable(section)) return;
       if (!live.attempted) {
         live.attempted = true;
         if (clauses === null && !maintenance && !forceBulk && setting('autoRequest')) {
           live.request = obtain(content, providerConfig(), { liveCheck: async () => {
-            const currentMessage = () => game.messages ? game.messages.get(message.id) : message;
             const eligibleCard = () => {
               const current = currentMessage();
               const card = rendered.get(message.id)?.root.deref()?.querySelector(CARD);
-              return setting('autoRequest') && live.expires >= Date.now() && current && visibleSpell(current)
+              return !signal.aborted && summaryMode() === mode && setting('autoRequest') && live.expires >= Date.now() && current && visibleSpell(current)
                 && paintable(card) ? card : null;
             };
             if (!await waitForConnection(eligibleCard)) return false;
             const current = currentMessage();
-            return current && (await spellContent(current.item))?.hash === content.hash && eligibleCard()?.isConnected;
+            return current && (await spellContent(current.item, mode))?.hash === content.hash && eligibleCard()?.isConnected;
           } }).catch(error => {
-            if (isDesignatedGM() && setting('autoRequest') && Date.now() - lastLiveNotice > 30_000) {
+            if (!signal.aborted && isDesignatedGM() && setting('autoRequest') && Date.now() - lastLiveNotice > 30_000) {
               lastLiveNotice = Date.now();
               globalThis.ui?.notifications?.warn(error instanceof ProviderAuthError
                 ? 'Spell Highlighter: provider denied access. Check the API key in module settings and provider model permissions.'
@@ -281,9 +298,9 @@ export function onRenderMessage(message, root) {
       }
       if (clauses === null && live.request) clauses = await live.request;
     }
-    if (clauses && generation.get(section) === token && paintable(section) && visibleSpell(message)) {
-      markerStyle(section);
-      highlightClauses(section, clauses);
+    if (clauses && valid() && paintable(section) && (await spellContent(currentMessage()?.item, mode))?.hash === content.hash && valid() && paintable(section)) {
+      if (mode) showSummary(section, content, clauses);
+      else { markerStyle(section); highlightClauses(section, clauses); }
     }
   })().catch(() => {
     // Chat must always remain usable; details from a provider are never logged.

@@ -1,3 +1,4 @@
+import { SUMMARY_PROMPT, validateSummary } from './summary.js';
 import { validateClauses } from './content.js';
 
 const TIMEOUT_MS = 30_000;
@@ -63,7 +64,7 @@ async function readBody(response) {
   }
 }
 
-export async function requestClauses(text, config, signal) {
+export async function requestClauses(text, config, signal, summary) {
   const { url, model, key, prompt } = validateProviderConfig(config);
   if (typeof text !== 'string') throw new Error('Invalid spell narrative.');
   const timeout = AbortSignal.timeout(TIMEOUT_MS);
@@ -81,7 +82,7 @@ export async function requestClauses(text, config, signal) {
       headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
       body: JSON.stringify({
         model,
-        messages: [{ role: 'system', content: prompt }, { role: 'user', content: text }],
+        messages: [{ role: 'system', content: summary ? SUMMARY_PROMPT : prompt }, { role: 'user', content: summary ? JSON.stringify({ description: text, context: summary.context }) : text }],
         max_tokens: 4096,
         stream: false,
       }),
@@ -106,7 +107,7 @@ export async function requestClauses(text, config, signal) {
     const choice = Array.isArray(payload?.choices) ? payload.choices[0] : null;
     if (choice?.finish_reason != null && choice.finish_reason !== 'stop') throw new Error('Incomplete response.');
     if (typeof choice?.message?.content !== 'string') throw new Error('Missing response content.');
-    const clauses = validateClauses(JSON.parse(choice.message.content), text);
+    const clauses = (summary ? validateSummary : validateClauses)(JSON.parse(choice.message.content), text);
     if (!Array.isArray(clauses)) throw new Error('Invalid clauses.');
     return clauses;
   } catch {

@@ -13,6 +13,7 @@ FILES = (
     'scripts/main.js',
     'scripts/runtime.js',
     'scripts/content.js',
+    'scripts/summary.js',
     'scripts/storage.js',
     'scripts/provider.js',
     'scripts/menu.js',

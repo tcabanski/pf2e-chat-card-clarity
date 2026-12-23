@@ -55,21 +55,24 @@ function textRuns(root, rendered = false) {
   return { raw, runs };
 }
 
-export async function spellContent(item) {
+import { summarySource } from './summary.js';
+
+export async function spellContent(item, summary = false) {
   if (item?.type !== "spell") return null;
   const source = item.system?.description?.value;
   if (typeof source !== "string" || !source.trim()) return null;
   // Template contents are inert: no executable elements are inserted into the live DOM.
   const template = document.createElement("template");
   template.innerHTML = source;
-  const text = plainEnrichers(textRuns(template.content).raw).replace(/\s+/g, " ").trim();
+  const summaryData = summary ? summarySource(template.content) : null;
+  const text = summaryData?.text ?? plainEnrichers(textRuns(template.content).raw).replace(/\s+/g, " ").trim();
   if (!text) return null;
 
   // FNV-1a 64-bit cache fingerprint of the raw source, including markup/enricher changes.
   // Works on non-HTTPS Foundry servers too; this is not an authentication hash.
   let hash = 0xcbf29ce484222325n;
   for (const byte of new TextEncoder().encode(source)) hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
-  return { hash: hash.toString(16).padStart(16, "0"), text };
+  return { hash: (summary ? 's1:' : '') + hash.toString(16).padStart(16, "0"), text, ...summaryData };
 }
 
 export function validateClauses(value, text) {
