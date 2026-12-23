@@ -1,0 +1,261 @@
+import { spellContent, highlightClauses, clearHighlights } from './content.js';
+import { SpellCache } from './storage.js';
+import { requestClauses, validateProviderConfig, ProviderAuthError } from './provider.js';
+
+export const ID = 'pf2e-spell-highlighter';
+export const DEFAULT_PROMPT = 'Return a JSON array of sparse, exact verbatim clauses from the spell description containing easily overlooked adjudication rules, limits, exceptions, targets, timing, or interactions. Exclude flavor and routine damage, saves, and conditions. Return [] if none. No explanations, paraphrases, or Markdown.';
+export const cache = new SpellCache();
+const setting = name => game.settings.get(ID, name);
+export function isDesignatedGM() {
+  return Boolean(game.user?.isGM && game.user.id === setting('gmId') && setting('gmId'));
+}
+let sessionKey = '';
+export function setSessionKey(value) { if (isDesignatedGM()) sessionKey = String(value).trim(); }
+export function hasSessionKey() { return isDesignatedGM() && Boolean(sessionKey); }
+export function onProviderUrlChange() { sessionKey = ''; }
+export function onDesignationChange() {
+  if (isDesignatedGM()) return;
+  sessionKey = '';
+  recent.clear();
+  for (const { root } of rendered.values()) {
+    const section = root.deref()?.querySelector(CARD);
+    if (section) clearHighlights(section);
+  }
+  rendered.clear();
+  for (const section of document.querySelectorAll(CARD)) clearHighlights(section);
+}
+export function refreshMarkerStyles() {
+  if (isDesignatedGM()) for (const section of document.querySelectorAll(CARD)) markerStyle(section);
+}
+function providerConfig() {
+  return { url: setting('providerUrl'), model: setting('model'), prompt: setting('prompt'), key: sessionKey };
+}
+function concurrency() { return Math.min(4, Math.max(1, Math.trunc(Number(setting('concurrency'))) || 1)); }
+
+// One queue for live and bulk work. A hash has at most one outstanding request.
+export class RequestQueue {
+  #jobs = new Map();
+  #waiting = [];
+  #active = 0;
+  constructor(limit) { this.limit = limit; }
+  get busy() { return this.#jobs.size > 0; }
+  run(hash, task) {
+    if (this.#jobs.has(hash)) return this.#jobs.get(hash);
+    const job = new Promise((resolve, reject) => this.#waiting.push({ task, resolve, reject }));
+    this.#jobs.set(hash, job);
+    job.then(() => this.#jobs.delete(hash), () => this.#jobs.delete(hash));
+    this.#drain();
+    return job;
+  }
+  #drain() {
+    while (this.#active < this.limit() && this.#waiting.length) {
+      const { task, resolve, reject } = this.#waiting.shift();
+      this.#active++;
+      Promise.resolve().then(task).then(resolve, reject).finally(() => {
+        this.#active--;
+        this.#drain();
+      });
+    }
+  }
+}
+const queue = new RequestQueue(concurrency);
+let bulk = false;
+let forceBulk = false;
+let forceRun;
+let maintenance = false;
+function requireGM() { if (!isDesignatedGM()) throw new Error('Select this GM in world settings first.'); }
+async function maintain(task) {
+  requireGM();
+  if (bulk || queue.busy || maintenance) throw new Error('Wait for active requests or cancel processing, then try again.');
+  maintenance = true;
+  try { return await task(); } finally { maintenance = false; }
+}
+export const clearCache = () => maintain(async () => { await cache.clear(); forceRun = undefined; });
+export const saveImport = data => maintain(() => cache.importData(data));
+
+function obtain(content, config, { force = false, signal, liveCheck } = {}) {
+  return queue.run(content.hash, async () => {
+    signal?.throwIfAborted();
+    requireGM();
+    if (maintenance) throw new Error('Cache maintenance in progress.');
+    if (!force) {
+      const hit = await cache.get(content.hash, content.text);
+      if (hit !== null) return hit;
+    }
+    signal?.throwIfAborted();
+    requireGM();
+    if (liveCheck && !await liveCheck()) throw new Error('Automatic request no longer eligible.');
+    requireGM();
+    if (config.url !== setting('providerUrl') || config.key !== sessionKey) throw new Error('Provider URL or session key changed. Retry with current settings.');
+    const clauses = await requestClauses(content.text, config, signal);
+    signal?.throwIfAborted();
+    requireGM();
+    await cache.put(content.hash, content.text, clauses);
+    return clauses;
+  });
+}
+
+export async function processCompendium({ force = false, signal, onProgress = () => {} } = {}) {
+  requireGM();
+  if (bulk || maintenance || (force && queue.busy)) throw new Error('Another cache operation is in progress.');
+  const config = providerConfig();
+  validateProviderConfig(config);
+  const stop = new AbortController();
+  signal = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
+  bulk = true;
+  forceBulk = force;
+  try {
+    const pack = game.packs.get('pf2e.spells-srd');
+    if (!pack) throw new Error('The PF2e spells compendium is unavailable.');
+    const index = await pack.getIndex();
+    const entries = Array.from(index.values());
+    const progress = { total: entries.length, pending: entries.length, skipped: 0, failed: 0, completed: 0 };
+    const publish = () => onProgress({ ...progress });
+    publish();
+    let next = 0;
+    const seen = new Set();
+    // ponytail: force-run checkpoints survive menu closure but not page reload.
+    // Persist a processing revision only if cross-session force resume is needed.
+    if (force) {
+      const revision = JSON.stringify([config.url, config.model, config.prompt]);
+      if (forceRun?.revision !== revision) forceRun = { revision, completed: new Set() };
+    }
+    const worker = async () => {
+      while (!signal?.aborted && isDesignatedGM() && next < entries.length) {
+        const entry = entries[next++];
+        let outcome = 'skipped';
+        try {
+          const item = await pack.getDocument(entry._id);
+          signal?.throwIfAborted();
+          const content = await spellContent(item);
+          if (content && !seen.has(content.hash)) {
+            seen.add(content.hash);
+            const cached = await cache.get(content.hash, content.text);
+            if (cached === null || (force && !forceRun.completed.has(content.hash))) {
+              await obtain(content, config, { force, signal });
+              if (force) forceRun.completed.add(content.hash);
+              outcome = 'completed';
+            }
+          }
+        } catch (error) {
+          if (signal.aborted || !isDesignatedGM()) return; // Keep unfinished entries pending for rerun.
+          if (error instanceof ProviderAuthError) {
+            progress.authFailed = true;
+            stop.abort();
+          }
+          outcome = 'failed';
+        }
+        progress[outcome]++;
+        progress.pending--;
+        publish();
+      }
+    };
+    await Promise.all(Array.from({ length: concurrency() }, worker));
+    if (force && !progress.failed && !progress.pending) forceRun = undefined;
+    return { ...progress };
+  } finally { bulk = false; forceBulk = false; }
+}
+
+const CARD = '.pf2e.chat-card.item-card[data-cast-rank] > section.card-content';
+const recent = new Map();
+const rendered = new Map();
+const generation = new WeakMap();
+const LIVE_MS = 120_000;
+let started = Infinity;
+let lastLiveNotice = 0;
+export function startLiveClock() { started = Date.now(); }
+function prune(now) {
+  for (const [id, record] of recent) if (record.expires < now) recent.delete(id);
+  for (const [id, record] of rendered) if (record.expires < now) rendered.delete(id);
+}
+export function isNewMessage(message, now, readyAt) {
+  const stamp = message.timestamp;
+  return Number.isFinite(stamp) && stamp >= readyAt && stamp >= now - LIVE_MS && stamp <= now + 5000;
+}
+function visibleSpell(message) {
+  return isDesignatedGM() && message.visible && message.isContentVisible && !message.isRoll && message.item?.type === 'spell';
+}
+function paintable(section) {
+  return section && !section.closest('[hidden], [aria-hidden="true"]');
+}
+async function waitForConnection(card) {
+  // ponytail: poll briefly for Foundry's batched insertion; later renders can use cache.
+  const deadline = Date.now() + 1000;
+  for (let section; Date.now() <= deadline && (section = card());) {
+    if (section.isConnected) return true;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  return false;
+}
+export function onCreateMessage(message) {
+  const now = Date.now();
+  prune(now);
+  if (!visibleSpell(message) || !setting('autoRequest') || !isNewMessage(message, now, started)) return;
+  if (recent.has(message.id)) return;
+  recent.set(message.id, { expires: now + LIVE_MS, attempted: false, content: spellContent(message.item).catch(() => null) });
+  // Creation and chat rendering may arrive in either order.
+  const root = rendered.get(message.id)?.root.deref();
+  if (root) onRenderMessage(message, root);
+}
+function markerStyle(section) {
+  const color = setting('color');
+  const hex = /^#[0-9a-f]{6}$/i.test(color) ? color.slice(1) : 'ffeb00';
+  const rgb = [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16));
+  const opacity = Number(setting('opacity'));
+  const alpha = Number.isFinite(opacity) ? Math.max(0.05, Math.min(0.5, opacity)) : 0.3;
+  section.style.setProperty('--psh-color', `rgba(${rgb.join(',')},${alpha})`);
+}
+export function onRenderMessage(message, root) {
+  if (!visibleSpell(message)) return;
+  const section = root.querySelector(CARD);
+  if (!paintable(section)) return;
+  const now = Date.now();
+  prune(now);
+  // Weak references cover render-before-create without retaining old chat HTML.
+  rendered.set(message.id, { root: new WeakRef(root), expires: now + LIVE_MS });
+  const token = {};
+  generation.set(section, token);
+  clearHighlights(section);
+  void (async () => {
+    const content = await spellContent(message.item);
+    if (!content || generation.get(section) !== token || !visibleSpell(message)) return;
+    let clauses = await cache.get(content.hash, content.text);
+    if (generation.get(section) !== token || !visibleSpell(message)) return;
+    const live = recent.get(message.id);
+    if (live && live.expires >= Date.now() && paintable(section) && (await live.content)?.hash === content.hash) {
+      if (generation.get(section) !== token || !visibleSpell(message) || !paintable(section)) return;
+      if (!live.attempted) {
+        live.attempted = true;
+        if (clauses === null && !maintenance && !forceBulk && setting('autoRequest')) {
+          live.request = obtain(content, providerConfig(), { liveCheck: async () => {
+            const currentMessage = () => game.messages ? game.messages.get(message.id) : message;
+            const eligibleCard = () => {
+              const current = currentMessage();
+              const card = rendered.get(message.id)?.root.deref()?.querySelector(CARD);
+              return setting('autoRequest') && live.expires >= Date.now() && current && visibleSpell(current)
+                && paintable(card) ? card : null;
+            };
+            if (!await waitForConnection(eligibleCard)) return false;
+            const current = currentMessage();
+            return current && (await spellContent(current.item))?.hash === content.hash && eligibleCard()?.isConnected;
+          } }).catch(error => {
+            if (isDesignatedGM() && setting('autoRequest') && Date.now() - lastLiveNotice > 30_000) {
+              lastLiveNotice = Date.now();
+              globalThis.ui?.notifications?.warn(error instanceof ProviderAuthError
+                ? 'Spell Highlighter: provider denied access. Check the session key in Spell Cache and provider model permissions.'
+                : 'Spell Highlighter: request unavailable. Check provider settings and Spell Cache. Chat is unchanged.');
+            }
+            return null;
+          });
+        }
+      }
+      if (clauses === null && live.request) clauses = await live.request;
+    }
+    if (clauses && generation.get(section) === token && paintable(section) && visibleSpell(message)) {
+      markerStyle(section);
+      highlightClauses(section, clauses);
+    }
+  })().catch(() => {
+    // Chat must always remain usable; details from a provider are never logged.
+  });
+}

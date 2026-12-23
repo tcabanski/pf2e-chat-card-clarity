@@ -1,0 +1,96 @@
+.psh-highlight {
+  background: var(--psh-color, rgba(255,235,0,.30));
+}
+
+.application.psh-cache-menu,
+.application.psh-cache-dialog {
+  min-width: 0;
+  max-width: calc(100vw - 8px);
+  max-height: calc(100vh - 8px);
+}
+
+.psh-cache-menu .window-content,
+.psh-cache-dialog .window-content {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.psh-cache-content {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.psh-cache-content > section {
+  border-top: 1px solid var(--color-border-light-tertiary, currentColor);
+  padding-block: 8px;
+}
+
+.psh-cache-content h2 {
+  font-size: 1.1em;
+  margin: 0 0 8px;
+}
+
+.psh-cache-content .psh-field {
+  display: block;
+  margin-block: 8px;
+}
+
+.psh-cache-content input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 4px;
+  box-sizing: border-box;
+}
+
+.psh-cache-content .psh-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.psh-cache-dialog .dialog-buttons,
+.psh-cache-dialog .form-footer {
+  flex-wrap: wrap;
+}
+
+.psh-cache-content button,
+.psh-cache-dialog button[data-action] {
+  flex: 1 1 9rem;
+  height: auto;
+  min-height: 32px;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  padding-block: 4px;
+}
+
+.psh-cache-content .psh-counts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 8px;
+  margin: 8px 0;
+}
+
+.psh-counts dd {
+  margin: 0;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.psh-cache-content .psh-status {
+  margin: 8px 0 0;
+}
+
+.psh-cache-content .psh-status:empty {
+  margin: 0;
+}
+
+@media (pointer: coarse) {
+  .psh-cache-content button,
+  .psh-cache-content input {
+    min-height: 44px;
+    font-size: 16px;
+  }
+}

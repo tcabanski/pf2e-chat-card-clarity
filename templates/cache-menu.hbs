@@ -1,0 +1,53 @@
+<section class="psh-cache-content">
+  {{#if allowed}}
+    <section>
+      <h2>API session key</h2>
+      <p>Optional if your provider does not require a key. Kept only for this session; changing the provider URL forgets it.</p>
+      <label class="psh-field">
+        Provider API key
+        <input type="password" data-key data-idle autocomplete="new-password" spellcheck="false">
+      </label>
+      <div class="psh-actions">
+        <button type="button" data-action="saveKey" data-idle>Save session key</button>
+        <button type="button" data-action="forgetKey" data-idle data-needs-key>Forget key</button>
+      </div>
+      <p data-value="key" role="status"></p>
+      <p class="psh-status" data-value="key-status" role="status"></p>
+    </section>
+    <section>
+      <h2>Process spell compendium</h2>
+      <p>Cached entries (last checked): <strong data-value="count">—</strong></p>
+      <p>Process missing or changed spells; skip current results. Rerun to resume or retry uncached failures.</p>
+      <div class="psh-actions">
+        <button type="button" data-action="process" data-idle>Process compendium</button>
+        <button type="button" data-action="cancel" disabled>Cancel run</button>
+      </div>
+      <p class="psh-status" data-value="process-status" role="status" aria-atomic="true" tabindex="-1"></p>
+      <dl class="psh-counts" aria-label="Current or last run counts">
+        <dt>Total</dt><dd data-value="total">—</dd>
+        <dt>Pending</dt><dd data-value="pending">—</dd>
+        <dt>Skipped</dt><dd data-value="skipped">—</dd>
+        <dt>Failed</dt><dd data-value="failed">—</dd>
+        <dt>Completed</dt><dd data-value="completed">—</dd>
+      </dl>
+      <p>Spell descriptions are sent to your AI provider and may incur API costs. Force reprocess repeats requests even for cached spells.</p>
+      <button type="button" data-action="force" data-idle>Force reprocess all spells</button>
+    </section>
+    <section>
+      <h2>Manage cache files</h2>
+      <p>The cache is shared across worlds on this Foundry server in this browser. JSON exports contain cached spell clauses, not your API key.</p>
+      <div class="psh-actions">
+        <button type="button" data-action="export" data-idle>Export JSON</button>
+        <button type="button" data-action="clear" data-idle>Clear cache</button>
+      </div>
+      <label class="psh-field">
+        Import cache JSON
+        <input type="file" data-file data-idle accept=".json,application/json">
+      </label>
+      <button type="button" data-action="import" data-idle>Import JSON</button>
+      <p class="psh-status" data-value="files-status" role="status" aria-atomic="true"></p>
+    </section>
+  {{else}}
+    <p>Choose your GM user in Module Settings → Designated GM, save, then reopen this menu to manage the cache.</p>
+  {{/if}}
+</section>

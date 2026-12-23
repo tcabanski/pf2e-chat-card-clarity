@@ -1,0 +1,57 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Spell content browser tests</title>
+<pre id="result">RUNNING</pre>
+<section id="content"></section>
+<script type="module">
+import { spellContent, validateClauses, highlightClauses, clearHighlights } from '../scripts/content.js';
+const assert = (condition, message) => { if (!condition) throw new Error(message); };
+const result = document.getElementById('result');
+const root = document.getElementById('content');
+const item = value => ({ type: 'spell', system: { description: { value, gm: 'Not public narrative' } } });
+const highlights = () => [...root.querySelectorAll('.psh-highlight')].map(node => node.textContent);
+try {
+  const source = '<p>Only <b>allies</b>&nbsp;can pass 🐉.</p><p>Not @UUID[Compendium.pf2e.conditionitems.Item.Fleeing] or @UUID[Compendium.pf2e.conditionitems.Item.Slowed]{Slowed 2}. @Damage[2d6[fire]]</p><script>window.bad = true<\/script>';
+  const first = await spellContent(item(source));
+  const second = await spellContent({ ...item(source), actor: { level: 20 }, name: 'Actor spell' });
+  assert(first.text === 'Only allies can pass 🐉. Not Fleeing or Slowed 2. @Damage[2d6[fire]]', 'source narrative/enrichers');
+  assert(first.hash === second.hash && /^[0-9a-f]{16}$/.test(first.hash), 'same source fingerprint');
+  assert((await spellContent(item(source + ' Changed.'))).hash !== first.hash, 'changed fingerprint');
+  assert(await spellContent(item('<p>&nbsp;</p>')) === null, 'empty HTML');
+  assert((await spellContent(item('[[/r 1d6]] and [[/r 1d8]]{a roll}'))).text === '[[/r 1d6]] and a roll', 'label only the intended roll');
+  assert(!window.bad, 'inert source');
+
+  root.innerHTML = '<p>Only allies can pass 🐉.</p><hr class="item-block-divider"><p>Only <b>allies</b>&nbsp;can pass 🐉.</p><p>Not <a>Fleeing</a> or <a>Slowed 2</a>. <a class="inline-roll">2d6 fire</a></p><p>foo <img alt="widget"> bar.</p><p>Repeated text. Repeated text.</p><p hidden>Invisible passage.</p>';
+  const original = root.innerHTML;
+  const fullText = root.textContent;
+  const bold = root.querySelector('b');
+  const link = root.querySelector('a');
+  let clicks = 0;
+  link.addEventListener('click', () => clicks++);
+  const clauses = validateClauses(['Only allies can pass 🐉.', 'allies can pass', 'Not Fleeing or Slowed 2.'], first.text);
+  highlightClauses(root, [...clauses, clauses[0], 'Repeated text.', 'Invisible passage.', 'foo bar.', 'nonexistent']);
+  assert(highlights().join('|') === 'Only |allies|\u00a0can pass 🐉.|Not | or |.', 'exact, cross-markup, overlaps merged, stats/repetition/widgets omitted');
+  assert(root.querySelector('b') === bold && root.querySelector('a') === link && !link.querySelector('.psh-highlight'), 'existing elements retained and links not wrapped');
+  assert(root.textContent === fullText, 'text preserved');
+  link.click();
+  assert(clicks === 1, 'link events retained');
+  highlightClauses(root, clauses);
+  assert(!root.querySelector('.psh-highlight .psh-highlight'), 'no nested markers on rerender');
+  clearHighlights(root);
+  assert(root.innerHTML === original, 'clear restores rendered markup');
+  link.click();
+  assert(clicks === 2, 'events survive clear');
+
+  root.innerHTML = '<p>before, </p><p>after</p>';
+  const paragraph = root.querySelector('p');
+  paragraph.append('adjacent', ' text!');
+  highlightClauses(root, ['adjacent text!', 'before, adjacent', 'after']);
+  assert(highlights().join('|') === 'before, |adjacent| text!|after', 'adjacent text nodes and multiple clauses');
+  clearHighlights(root);
+  assert(paragraph.textContent === 'before, adjacent text!', 'adjacent text preserved');
+  result.textContent = 'PASS';
+} catch (error) {
+  result.textContent = `FAIL: ${error.stack}`;
+  throw error;
+}
+</script>

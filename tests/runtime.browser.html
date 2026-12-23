@@ -1,0 +1,139 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Spell runtime browser tests</title>
+<pre id="result">RUNNING</pre>
+<script type="module">
+import { cache, startLiveClock, onCreateMessage, onRenderMessage, processCompendium } from '../scripts/runtime.js';
+import { spellContent } from '../scripts/content.js';
+const assert = (condition, message) => { if (!condition) throw new Error(message); };
+const settings = { gmId: 'test-gm', autoRequest: true, providerUrl: 'https://example.invalid/v1/chat/completions', model: 'synthetic', prompt: 'Exact clauses only.', concurrency: 2 };
+globalThis.game = { user: { isGM: true, id: 'test-gm' }, settings: { get: (_, key) => settings[key] }, packs: new Map() };
+let calls = 0;
+let fail = false;
+let authStatus = 0;
+globalThis.fetch = async (_url, options) => {
+  calls++;
+  const body = JSON.parse(options.body);
+  assert(body.messages[1].content.startsWith('Only '), 'outbound narrative only');
+  assert(!options.headers.Authorization, 'provider key is optional');
+  if (authStatus) return new Response('private provider error', { status: authStatus });
+  if (fail) return new Response('', { status: 503 });
+  return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify([body.messages[1].content]) } }] });
+};
+const item = text => ({ type: 'spell', system: { description: { value: `<p>${text}</p>`, gm: 'private synthetic note' } } });
+const msg = (id, text, extras = {}) => ({ id, timestamp: Date.now(), visible: true, isContentVisible: true, item: item(text), ...extras });
+function card(text, attach = true) {
+  const root = document.createElement('article');
+  root.innerHTML = '<div class="pf2e chat-card item-card" data-cast-rank="1"><section class="card-content"><p></p></section></div>';
+  root.querySelector('p').textContent = text;
+  if (attach) document.body.append(root);
+  return root;
+}
+const marked = root => root.querySelector('.psh-highlight')?.textContent;
+const pause = () => new Promise(resolve => setTimeout(resolve, 20));
+async function until(condition) {
+  for (let i = 0; i < 100; i++) { if (await condition()) return; await pause(); }
+  throw new Error('Timed out in synthetic runtime test');
+}
+try {
+  await cache.clear();
+  startLiveClock();
+  const text = 'Only silver doors open.';
+  const old = msg('history', text, { timestamp: Date.now() - 300_000 });
+  const oldCard = card(text);
+  onCreateMessage(old);
+  onRenderMessage(old, oldCard);
+  await pause();
+  assert(calls === 0 && !marked(oldCard), 'history never requests');
+  const recentHistory = msg('recent-history', text);
+  onRenderMessage(recentHistory, card(text));
+  await pause();
+  assert(calls === 0, 'recent timestamp alone does not request');
+  const hidden = msg('hidden', text, { isContentVisible: false });
+  onCreateMessage(hidden); onRenderMessage(hidden, card(text));
+  const roll = msg('roll', text, { isRoll: true });
+  onCreateMessage(roll); onRenderMessage(roll, card(text));
+  for (const attr of ['hidden', 'aria-hidden']) {
+    const explicit = msg(attr, text), explicitCard = card(text);
+    explicitCard.setAttribute(attr, 'true');
+    onCreateMessage(explicit); onRenderMessage(explicit, explicitCard);
+  }
+  const normal = msg('normal', text);
+  onCreateMessage(normal); onRenderMessage(normal, document.createElement('article'));
+  const nonspell = msg('nonspell', text, { item: { type: 'weapon', system: { description: { value: text } } } });
+  onCreateMessage(nonspell); onRenderMessage(nonspell, card(text));
+  settings.gmId = 'other-gm';
+  const other = msg('other', text);
+  onCreateMessage(other); onRenderMessage(other, card(text));
+  settings.gmId = 'test-gm';
+  await pause();
+  assert(calls === 0, 'hidden, rolls and other GM do not request');
+  const a = msg('a', text), b = msg('b', text);
+  const first = card(text, false), second = card(text, false);
+  const collapsed = document.createElement('div');
+  collapsed.style.cssText = 'display:none; visibility:hidden; opacity:0';
+  document.body.append(collapsed);
+  onRenderMessage(a, first); onCreateMessage(a);
+  onCreateMessage(b); onRenderMessage(b, second);
+  await new Promise(resolve => setTimeout(resolve, 90));
+  assert(calls === 0, 'detached live cards never initiate requests before insertion');
+  collapsed.prepend(first, second);
+  await until(() => marked(first) && marked(second));
+  assert(calls === 1 && marked(first) === text && marked(second) === text, 'both creation orders, one hash request');
+  settings.autoRequest = false;
+  const delayedHistory = card(text, false);
+  onRenderMessage(old, delayedHistory);
+  await new Promise(resolve => setTimeout(resolve, 90));
+  assert(marked(delayedHistory) === text, 'cached history painted before insertion');
+  collapsed.prepend(delayedHistory);
+  onRenderMessage(old, delayedHistory);
+  await until(() => marked(delayedHistory));
+  assert(calls === 1 && marked(delayedHistory) === text, 'cached history in collapsed tab is offline');
+  settings.autoRequest = true;
+  const detached = msg('detached', 'Only unattached doors open.');
+  const detachedCard = card('Only unattached doors open.', false);
+  onCreateMessage(detached); onRenderMessage(detached, detachedCard);
+  const revoked = msg('revoked', 'Only revoked doors open.');
+  const revokedCard = card('Only revoked doors open.', false);
+  onCreateMessage(revoked); onRenderMessage(revoked, revokedCard);
+  await new Promise(resolve => setTimeout(resolve, 90));
+  revoked.isContentVisible = false;
+  collapsed.prepend(revokedCard);
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  assert(calls === 1 && !marked(detachedCard) && !marked(revokedCard), 'never attached or no longer eligible: no requests');
+  a.item = item('Only gold doors open.');
+  onRenderMessage(a, card('Only gold doors open.'));
+  await pause();
+  assert(calls === 1, 'editing a new message does not request');
+  const more = item('Only glass doors open.');
+  const documents = new Map([['a', item(text)], ['b', more]]);
+  game.packs.set('pf2e.spells-srd', { getIndex: async () => [...documents.keys()].map(_id => ({ _id })), getDocument: async id => documents.get(id) });
+  const completed = await processCompendium();
+  assert(completed.completed === 1 && completed.skipped === 1 && completed.pending === 0 && calls === 2, 'incremental bulk');
+  fail = true;
+  const forced = await processCompendium({ force: true });
+  assert(forced.failed === 2 && calls === 4, 'force failure counted');
+  const original = await spellContent(more);
+  assert((await cache.get(original.hash, original.text))?.[0] === original.text, 'force failure preserves cache');
+  fail = false;
+  settings.concurrency = 1;
+  const controller = new AbortController();
+  const partial = await processCompendium({ force: true, signal: controller.signal, onProgress: p => { if (p.completed === 1) controller.abort(); } });
+  assert(partial.completed === 1 && partial.pending === 1 && calls === 5, 'cancel leaves unfinished work pending');
+  const resumed = await processCompendium({ force: true });
+  assert(resumed.completed === 1 && resumed.skipped === 1 && calls === 6, 'force rerun resumes within session');
+  for (let i = 0; i < 20; i++) documents.set(`extra-${i}`, item(`Only door ${i} opens.`));
+  settings.concurrency = 2;
+  for (const status of [401, 403]) {
+    authStatus = status;
+    const before = calls;
+    const denied = await processCompendium();
+    assert(denied.authFailed && denied.failed === 1 && denied.pending > 0 && calls - before <= 2, 'auth failure stops bulk promptly');
+  }
+  await cache.clear();
+  document.getElementById('result').textContent = 'PASS';
+} catch (error) {
+  document.getElementById('result').textContent = `FAIL: ${error.stack}`;
+  throw error;
+}
+</script>
