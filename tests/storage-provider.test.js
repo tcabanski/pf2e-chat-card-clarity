@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { effectiveSummaryPrompt } from '../scripts/summary.js';
 import { SpellCache } from '../scripts/storage.js';
-import { requestClauses, validateProviderConfig, ProviderAuthError, ProviderError, safeReason, timeoutSeconds } from '../scripts/provider.js';
+import { requestSummary, validateProviderConfig, ProviderAuthError, ProviderError, safeReason, timeoutSeconds } from '../scripts/provider.js';
 
-const text = 'The target can move only once per turn. This effect ends at dawn.';
-const clause = 'The target can move only once per turn.';
-const other = 'This effect ends at dawn.';
-const hash = n => n.toString(16).padStart(16, '0');
-const config = { url: 'https://example.invalid/v1/chat/completions', model: 'synthetic', key: 'synthetic-secret', prompt: 'Return exact clauses.' };
+const sections = [
+  { id: 0, kind: 'common', title: '', text: 'Use {{0}}.' },
+  { id: 1, kind: 'outcome', title: 'Failure', text: 'Use {{1}}.' },
+];
+const content = { sections, context: {}, tokens: ['private-token'], hash: 'private-hash', text: 'private-source' };
+const value = { sections: [{ id: 0, bullets: ['Use {{0}}.'] }, { id: 1, bullets: ['Use {{1}}.'] }] };
+const swapped = { sections: [{ id: 0, bullets: ['Both {{0}} {{1}}.'] }, { id: 1, bullets: ['Failure.'] }] };
+const hash = n => `s3:${n.toString(16).padStart(16, '0')}`;
+const config = { url: 'https://example.invalid/v1/chat/completions', model: 'synthetic', key: 'synthetic-secret', summaryPrompt: 'Use short bullets.' };
 const response = (content, finish_reason = 'stop') => Response.json({ choices: [{ message: { content }, finish_reason }] });
 
 // ponytail: asynchronous in-memory IDB subset for exercising the cache API without a browser.
@@ -15,9 +20,11 @@ const response = (content, finish_reason = 'stop') => Response.json({ choices: [
 function memoryIDB() {
   const rows = new Map();
   return {
-    open() {
+    open(name, version) {
+      assert.equal(name, 'pf2e-chat-card-clarity');
+      assert.equal(version, 1);
       const request = { result: {
-        createObjectStore() {}, close() {},
+        createObjectStore(name) { assert.equal(name, 'summaries'); }, close() {},
         transaction() {
           const tx = { objectStore: () => store };
           let pending = 0;
@@ -48,63 +55,40 @@ function memoryIDB() {
   };
 }
 
-test('cache is lazy, persistent, minimal, revalidated and merges imports atomically', async t => {
-  const lazy = new SpellCache(); // No global indexedDB in Node at construction.
+test('cache is lazy, persistent, minimal, source-bound and merges imports atomically', async t => {
+  const lazy = new SpellCache(); // No indexedDB access at construction.
   const original = globalThis.indexedDB;
   globalThis.indexedDB = memoryIDB();
   t.after(() => { if (original === undefined) delete globalThis.indexedDB; else globalThis.indexedDB = original; });
-  assert.equal(await lazy.get(hash(1), text), null);
-  await lazy.put(hash(1), text, [clause]);
-  await lazy.put(hash(2), text, []);
-  assert.deepEqual(await new SpellCache().get(hash(1), text), [clause]);
-  assert.deepEqual(await lazy.get(hash(2), text), []);
-  assert.equal(await lazy.get(hash(1), 'Different narrative.'), null);
-  await assert.rejects(lazy.put(hash(1), text, ['not present']));
-  assert.deepEqual(await lazy.get(hash(1), text), [clause]);
-  assert.deepEqual(await lazy.exportData(), { version: 1, entries: [
-    { hash: hash(1), clauses: [clause] }, { hash: hash(2), clauses: [] },
-  ] });
+  assert.equal(await lazy.get(hash(1), sections), null);
+  await lazy.put(hash(1), sections, value);
+  assert.deepEqual(await new SpellCache().get(hash(1), sections), value);
+  assert.equal(await lazy.get(hash(1), [sections[0]]), null);
+  assert.equal(await lazy.get(hash(1)), null);
+  await assert.rejects(lazy.put(hash(1), sections, swapped));
+  await assert.rejects(lazy.put(hash(1), undefined, value));
+  assert.deepEqual(await lazy.get(hash(1), sections), value);
+  const exported = { version: 3, entries: [{ hash: hash(1), summary: value }] };
+  assert.deepEqual(await lazy.exportData(), exported);
+  for (const version of [1, 2]) await assert.rejects(lazy.importData({ ...exported, version }));
   for (const invalid of [
-    { hash: 'invalid', clauses: [] }, { hash: hash(4) + '\n', clauses: [] },
-    { hash: hash(4), clauses: [' '] }, { hash: hash(4), clauses: [` ${clause}`] }, { hash: hash(4), clauses: [1] },
-    { hash: hash(4), clauses: [clause, clause] }, { hash: hash(4), clauses: Array(1) },
-    { hash: hash(4), clauses: [], text }, { hash: hash(3), clauses: [] },
-    { hash: hash(4), clauses: ['x'.repeat(128 * 1024 + 1)] },
-  ]) {
-    await assert.rejects(lazy.importData({ version: 1, entries: [{ hash: hash(3), clauses: [other] }, invalid] }));
-    assert.equal(await lazy.count(), 2);
-  }
-  assert.equal(await lazy.importData({ version: 1, entries: [
-    { hash: hash(1), clauses: [other] }, { hash: hash(3), clauses: [other] },
-    { hash: hash(4), clauses: ['absent from narrative'] },
-  ] }), 2);
-  assert.deepEqual(await lazy.get(hash(1), text), [clause]);
-  assert.deepEqual(await lazy.get(hash(3), text), [other]);
-  assert.equal(await lazy.get(hash(4), text), null);
+    { hash: 'invalid', summary: value }, { hash: hash(4) + '\n', summary: value },
+    { hash: hash(4).replace('s3:', 's1:'), summary: value },
+    { hash: hash(4), clauses: [] }, { hash: hash(4), summary: value, text: content.text },
+    { hash: hash(3), summary: value }, { hash: hash(4), summary: [] },
+    ...[[' '], ['> Orphan'], ['<img>'], ['{{1}}'], ['x'.repeat(128 * 1024 + 1)], [1], Array(1)].map(bullets => ({ hash: hash(4), summary: { sections: [{ id: 0, bullets }] } })),
+    { hash: hash(4), summary: { sections: [{ id: 1, bullets: ['Rule.'] }] } },
+  ]) await assert.rejects(lazy.importData({ version: 3, entries: [{ hash: hash(3), summary: value }, invalid] }));
+  assert.equal(await lazy.count(), 1);
+  assert.equal(await lazy.importData({ version: 3, entries: [
+    { hash: hash(1), summary: swapped }, { hash: hash(3), summary: swapped },
+  ] }), 1);
+  assert.deepEqual(await lazy.get(hash(1), sections), value);
+  assert.equal(await lazy.get(hash(3), sections), null, 'imported section mismatch rejected on use');
   await lazy.clear();
   assert.equal(await lazy.count(), 0);
-});
-
-test('summary keys roundtrip separately and revalidate against source tokens', async t => {
-  const original = globalThis.indexedDB;
-  globalThis.indexedDB = memoryIDB();
-  t.after(() => { if (original === undefined) delete globalThis.indexedDB; else globalThis.indexedDB = original; });
-  const cache = new SpellCache(), id = hash(1), summaryId = `s1:${id}`;
-  await cache.put(id, text, [clause]);
-  await cache.put(summaryId, 'Use {{0}}.', ['Use {{0}}.']);
-  assert.equal(await cache.get(summaryId, 'Use {{0}} and {{1}}.'), null);
-  const exported = await cache.exportData();
-  assert.equal(exported.version, 2);
-  assert.equal(await cache.count(true), 1);
-  await cache.clear(true);
-  assert.equal(await cache.count(false), 1);
-  assert.equal(await cache.importData(exported), 1);
-  assert.deepEqual(await cache.get(summaryId, 'Use {{0}}.'), ['Use {{0}}.']);
-  for (const clauses of [['{{1}}'], ['> Orphan'], ['Parent', '> > Deep'], ['Parent', '> <img>']]) {
-    await assert.rejects(cache.importData({ version: 2, entries: [{ hash: `s1:${hash(2)}`, clauses }] }));
-  }
-  assert.equal(await cache.importData({ version: 2, entries: [{ hash: `s1:${hash(2)}`, clauses: ['Parent', '> Use {{0}}'] }] }), 1);
-  await assert.rejects(cache.importData({ version: 1, entries: [{ hash: summaryId, clauses: ['{{0}}'] }] }));
+  assert.equal(await lazy.importData(exported), 1);
+  assert.deepEqual(await lazy.get(hash(1), sections), value);
 });
 
 test('provider config accepts only safe endpoints and does not expose invalid values', () => {
@@ -116,11 +100,11 @@ test('provider config accepts only safe endpoints and does not expose invalid va
   }
   assert.throws(() => validateProviderConfig({ ...config, key: 'secret\n' }), /valid provider API key/);
   assert.throws(() => validateProviderConfig({ ...config, model: ' ' }), /provider model/);
-  assert.throws(() => validateProviderConfig({ ...config, prompt: '' }), /prompt/);
+  assert.throws(() => validateProviderConfig({ ...config, summaryPrompt: 42 }), /prompt/);
 });
 
-test('provider sends only expected request data and accepts strict exact arrays including empty', async t => {
-  let result = [clause];
+test('provider sends only safe sections and context with effective prompt, validates section boundaries', async t => {
+  let result = value;
   const fetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.equal(url, config.url);
     assert.equal(options.method, 'POST');
@@ -130,12 +114,13 @@ test('provider sends only expected request data and accepts strict exact arrays 
     assert.ok(options.signal instanceof AbortSignal);
     const body = JSON.parse(options.body);
     assert.equal(body.model, config.model);
-    assert.deepEqual(body.messages, [{ role: 'system', content: config.prompt }, { role: 'user', content: text }]);
+    assert.deepEqual(body.messages, [{ role: 'system', content: effectiveSummaryPrompt(config.summaryPrompt) }, { role: 'user', content: JSON.stringify({ sections, context: content.context }) }]);
+    assert.equal(body.max_tokens, 8192);
     return response(JSON.stringify(result));
   });
-  assert.deepEqual(await requestClauses(text, config), [clause]);
-  result = [];
-  assert.deepEqual(await requestClauses(text, config), []);
+  assert.deepEqual(await requestSummary(content, config), value);
+  result = swapped;
+  await assert.rejects(requestSummary(content, config), error => error.category === 'placeholders');
   assert.equal(fetch.mock.callCount(), 2);
 });
 
@@ -143,9 +128,9 @@ test('provider rejects malformed, ungrounded, redirected, oversized and failed r
   const secretFreeError = error => error instanceof Error && !/synthetic-secret|hidden-server-detail/.test(error.message);
   let send;
   const fetch = t.mock.method(globalThis, 'fetch', () => send());
-  for (const content of ['```json\n[]\n```', '"hidden-server-detail"', '["not in narrative"]', '[null]', '[{"clause":"x"}]']) {
-    send = () => response(content);
-    await assert.rejects(requestClauses(text, config), secretFreeError);
+  for (const malformed of ['```json\n[]\n```', '"hidden-server-detail"', '["not in narrative"]', '[null]', '[{"clause":"x"}]']) {
+    send = () => response(malformed);
+    await assert.rejects(requestSummary(content, config), secretFreeError);
   }
   for (const handler of [
     () => response('[]', 'length'),
@@ -157,10 +142,10 @@ test('provider rejects malformed, ungrounded, redirected, oversized and failed r
     () => { throw new Error('synthetic-secret hidden-server-detail'); },
   ]) {
     send = handler;
-    await assert.rejects(requestClauses(text, config), secretFreeError);
+    await assert.rejects(requestSummary(content, config), secretFreeError);
   }
   const calls = fetch.mock.callCount();
-  await assert.rejects(requestClauses(text, { ...config, url: 'http://example.invalid' }));
+  await assert.rejects(requestSummary(content, { ...config, url: 'http://example.invalid' }));
   assert.equal(fetch.mock.callCount(), calls);
 });
 
@@ -168,12 +153,12 @@ test('provider key is optional and authentication failures are safe and distingu
   let status = 200;
   t.mock.method(globalThis, 'fetch', async (_url, options) => {
     assert.equal(options.headers.Authorization, undefined);
-    return status === 200 ? response('[]') : new Response('hidden-server-detail', { status });
+    return status === 200 ? response(JSON.stringify(value)) : new Response('hidden-server-detail', { status });
   });
   const noKey = { ...config, key: undefined };
-  assert.deepEqual(await requestClauses(text, noKey), []);
+  assert.deepEqual(await requestSummary(content, noKey), value);
   for (status of [401, 403]) {
-    await assert.rejects(requestClauses(text, noKey), error => error instanceof ProviderAuthError && !error.message.includes('hidden-server-detail'));
+    await assert.rejects(requestSummary(content, noKey), error => error instanceof ProviderAuthError && !error.message.includes('hidden-server-detail'));
   }
 });
 
@@ -194,7 +179,7 @@ test('typed provider reasons, timeout bounds and metadata-only diagnostics', asy
   ];
   for (const [handler, category, retryable, status] of cases) {
     send = handler;
-    await assert.rejects(requestClauses(text, { ...config, debugLogging: true }), error => {
+    await assert.rejects(requestSummary(content, { ...config, debugLogging: true }), error => {
       assert.ok(error instanceof ProviderError);
       assert.equal(error.category, category);
       assert.equal(error.status, status);
@@ -206,20 +191,21 @@ test('typed provider reasons, timeout bounds and metadata-only diagnostics', asy
   }
   assert.equal(debug.mock.callCount(), cases.length);
   for (const { arguments: args } of debug.mock.calls) {
+    assert.equal(args[0], 'PF2e Chat Card Clarity');
     assert.deepEqual(Object.keys(args[1]), ['category', 'status', 'attempt', 'elapsedMs']);
     assert.doesNotMatch(JSON.stringify(args), /hidden-server-detail|synthetic-secret|https:\/\//);
   }
-  send = () => response('[]');
-  await requestClauses(text, config);
+  send = () => response(JSON.stringify(value));
+  await requestSummary(content, config);
   assert.equal(debug.mock.callCount(), cases.length);
 });
 
 test('provider cancels and times out without exposing abort reasons', async t => {
   t.mock.method(AbortSignal, 'timeout', () => AbortSignal.abort(new Error('synthetic-secret')));
   const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('Must not fetch'); });
-  await assert.rejects(requestClauses(text, config), /timed out/);
+  await assert.rejects(requestSummary(content, config), /timed out/);
   const controller = new AbortController();
   controller.abort(new Error('synthetic-secret'));
-  await assert.rejects(requestClauses(text, config, controller.signal), /cancelled/);
+  await assert.rejects(requestSummary(content, config, controller.signal), /cancelled/);
   assert.equal(fetch.mock.callCount(), 0);
 });

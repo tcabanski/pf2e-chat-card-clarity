@@ -20,7 +20,7 @@ FILES = (
     'styles/highlighter.css',
     'templates/cache-menu.hbs',
 )
-REPO = 'tcabanski/pf2e-spell-highlighter'
+REPO = 'tcabanski/pf2e-chat-card-clarity'
 
 
 def require(condition, message):
@@ -38,7 +38,7 @@ def main():
     require(isinstance(version, str) and re.fullmatch(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', version), 'Use a numeric X.Y.Z version.')
     require(not args.version or version == args.version, 'Version does not match requested version.')
     require(json.loads((ROOT / 'package.json').read_bytes())['version'] == version, 'Package and module versions differ.')
-    require(manifest['id'] == 'pf2e-spell-highlighter', 'Wrong module ID.')
+    require(manifest['id'] == 'pf2e-chat-card-clarity', 'Wrong module ID.')
     require(manifest['manifest'] == f'https://raw.githubusercontent.com/{REPO}/main/module.json', 'Wrong manifest URL.')
     require(manifest['download'] == f'https://github.com/{REPO}/releases/download/v{version}/module.zip', 'Wrong versioned download URL.')
     require(all(path in FILES for key in ('esmodules', 'styles') for path in manifest[key]), 'Manifest runtime file missing from allowlist.')

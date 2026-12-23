@@ -1,17 +1,14 @@
 import { clearSummary, clearSummaries, showSummary, DEFAULT_SUMMARY_PROMPT } from './summary.js';
-import { spellContent, highlightClauses, clearHighlights } from './content.js';
+import { spellContent } from './content.js';
 import { SpellCache } from './storage.js';
-import { requestClauses, validateProviderConfig, validateProviderUrl, validateProviderKey, ProviderAuthError, ProviderError, safeReason, timeoutSeconds } from './provider.js';
+import { requestSummary, validateProviderConfig, validateProviderUrl, validateProviderKey, ProviderAuthError, ProviderError, safeReason, timeoutSeconds } from './provider.js';
 
-export const ID = 'pf2e-spell-highlighter';
-export const DEFAULT_PROMPT = 'Return a JSON array of sparse, exact verbatim clauses from the spell description containing easily overlooked adjudication rules, limits, exceptions, targets, timing, or interactions. Exclude flavor and routine damage, saves, and conditions. Return [] if none. No explanations, paraphrases, or Markdown.';
+export const ID = 'pf2e-chat-card-clarity';
 export const cache = new SpellCache();
 const setting = name => game.settings.get(ID, name);
-export const summaryMode = () => setting('summaryMode') === true;
 const summaryStyle = () => setting('summaryPrompt')?.trim() || DEFAULT_SUMMARY_PROMPT;
-export function onSummaryPromptChange() { if (summaryMode()) onDesignationChange(); }
+export function onSummaryPromptChange() { onDesignationChange(); }
 let session = new AbortController();
-const clearCard = section => { clearSummary(section); clearHighlights(section); };
 export function isDesignatedGM() {
   return Boolean(game.user?.isGM && game.user.id === setting('gmId') && setting('gmId'));
 }
@@ -47,7 +44,8 @@ export async function testProviderConnection(url, model, value, clear = false, r
   requireProviderGM();
   let key;
   try { key = clear ? '' : validateProviderKey(value) || savedKey(url); } catch { throw new ProviderError('config'); }
-  await requestClauses('The target can move only once per turn.', { url, model, key, prompt: DEFAULT_PROMPT, requestTimeout, debugLogging: setting('debugLogging') === true });
+  await requestSummary({ sections: [{ id: 0, kind: 'common', title: '', text: 'The target can move only once per turn.' }], context: [] },
+    { url, model, key, summaryPrompt: DEFAULT_SUMMARY_PROMPT, requestTimeout, debugLogging: setting('debugLogging') === true });
   requireProviderGM();
 }
 export function onDesignationChange() {
@@ -56,19 +54,11 @@ export function onDesignationChange() {
   recent.clear();
   liveNotices.clear();
   clearSummaries();
-  for (const { root } of rendered.values()) {
-    const section = root.deref()?.querySelector(CARD);
-    if (section) clearCard(section);
-  }
   rendered.clear();
-  for (const section of document.querySelectorAll(CARD)) clearCard(section);
-}
-export function refreshMarkerStyles() {
-  if (isDesignatedGM()) for (const section of document.querySelectorAll(CARD)) markerStyle(section);
 }
 function providerConfig() {
   const url = setting('providerUrl');
-  return { url, model: setting('model'), prompt: summaryMode() ? summaryStyle() : setting('prompt'), key: savedKey(url),
+  return { url, model: setting('model'), summaryPrompt: summaryStyle(), key: savedKey(url),
     requestTimeout: setting('requestTimeout'), debugLogging: setting('debugLogging') === true };
 }
 function concurrency() { return Math.min(4, Math.max(1, Math.trunc(Number(setting('concurrency'))) || 1)); }
@@ -102,7 +92,7 @@ export class RequestQueue {
 const queue = new RequestQueue(concurrency);
 let bulk = false;
 let forceBulk = false;
-const forceRuns = new Map();
+let forceRun;
 let maintenance = false;
 function requireGM() { if (!isDesignatedGM()) throw new Error('Select this GM in world settings first.'); }
 async function maintain(task) {
@@ -111,7 +101,7 @@ async function maintain(task) {
   maintenance = true;
   try { return await task(); } finally { maintenance = false; }
 }
-export const clearCache = () => maintain(async () => { const mode = summaryMode(); await cache.clear(mode); forceRuns.delete(mode); });
+export const clearCache = () => maintain(async () => { await cache.clear(); forceRun = undefined; });
 export const saveImport = data => maintain(() => cache.importData(data));
 
 // A short, cancellable wait occupies the same queue slot; never schedule a later retry.
@@ -125,15 +115,15 @@ function backoff(ms, signal) {
 }
 
 function obtain(content, config, { force = false, signal, liveCheck } = {}) {
-  const modeSignal = session.signal;
-  signal = signal ? AbortSignal.any([signal, modeSignal]) : modeSignal;
+  const sessionSignal = session.signal;
+  signal = signal ? AbortSignal.any([signal, sessionSignal]) : sessionSignal;
   const active = () => { if (signal.aborted) throw new ProviderError('cancelled'); };
   return queue.run(content.hash, async () => {
     active();
     requireGM();
     if (maintenance) throw new Error('Cache maintenance in progress.');
     if (!force) {
-      const hit = await cache.get(content.hash, content.text);
+      const hit = await cache.get(content.hash, content.sections);
       if (hit !== null) return hit;
     }
     const check = async () => {
@@ -141,31 +131,30 @@ function obtain(content, config, { force = false, signal, liveCheck } = {}) {
       active();
       requireGM();
       const current = providerConfig();
-      if (['url', 'key', 'model', 'prompt'].some(key => current[key] !== config[key])) throw new ProviderError(liveCheck ? 'cancelled' : 'changed');
+      if (['url', 'key', 'model', 'summaryPrompt'].some(key => current[key] !== config[key])) throw new ProviderError(liveCheck ? 'cancelled' : 'changed');
       return { ...current, requestTimeout: config.requestTimeout };
     };
-    let clauses;
+    let summary;
     try {
-      clauses = await requestClauses(content.text, await check(), signal, content.context ? content : undefined);
+      summary = await requestSummary(content, await check(), signal);
     } catch (error) {
       if (!liveCheck || setting('retryOnce') === false || signal.aborted || !(error instanceof ProviderError) || !error.retryable || error.retryAfter > 2000) throw error;
       await backoff(Math.max(250, error.retryAfter), signal);
       const current = await check();
       if (setting('retryOnce') === false) throw error;
-      clauses = await requestClauses(content.text, current, signal, content.context ? content : undefined, 2);
+      summary = await requestSummary(content, current, signal, 2);
     }
     await check();
     active();
     requireGM();
-    await cache.put(content.hash, content.text, clauses);
-    return clauses;
+    await cache.put(content.hash, content.sections, summary);
+    return summary;
   });
 }
 
 export async function processCompendium({ force = false, signal, onProgress = () => {} } = {}) {
   requireGM();
   if (bulk || maintenance || (force && queue.busy)) throw new Error('Another cache operation is in progress.');
-  const mode = summaryMode();
   let config;
   try { config = providerConfig(); validateProviderConfig(config); } catch { throw new ProviderError('config'); }
   const stop = new AbortController();
@@ -184,12 +173,10 @@ export async function processCompendium({ force = false, signal, onProgress = ()
     const seen = new Set();
     // ponytail: force-run checkpoints survive menu closure but not page reload.
     // Persist a processing revision only if cross-session force resume is needed.
-    let forceRun = forceRuns.get(mode);
     if (force) {
-      const revision = JSON.stringify([config.url, config.model, config.prompt]);
+      const revision = JSON.stringify([config.url, config.model, config.summaryPrompt]);
       if (forceRun?.revision !== revision) {
         forceRun = { revision, completed: new Set() };
-        forceRuns.set(mode, forceRun);
       }
     }
     const worker = async () => {
@@ -199,10 +186,10 @@ export async function processCompendium({ force = false, signal, onProgress = ()
         try {
           const item = await pack.getDocument(entry._id);
           signal?.throwIfAborted();
-          const content = await spellContent(item, mode, config.prompt);
+          const content = await spellContent(item, config.summaryPrompt);
           if (content && !seen.has(content.hash)) {
             seen.add(content.hash);
-            const cached = await cache.get(content.hash, content.text);
+            const cached = await cache.get(content.hash, content.sections);
             if (cached === null || (force && !forceRun.completed.has(content.hash))) {
               await obtain(content, config, { force, signal });
               if (force) forceRun.completed.add(content.hash);
@@ -224,7 +211,7 @@ export async function processCompendium({ force = false, signal, onProgress = ()
       }
     };
     await Promise.all(Array.from({ length: concurrency() }, worker));
-    if (force && !progress.failed && !progress.pending) forceRuns.delete(mode);
+    if (force && !progress.failed && !progress.pending) forceRun = undefined;
     return { ...progress };
   } finally { bulk = false; forceBulk = false; }
 }
@@ -246,7 +233,7 @@ function warnLive(live, message, error) {
   liveNotices.set(category, now);
   const name = String(message.item.name ?? '').slice(0, 256).replace(/<[^>]*>/g, '')
     .replace(/[^\p{L}\p{N}\p{M} '\-–]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Spell';
-  globalThis.ui?.notifications?.warn(`Spell Highlighter — ${name}: ${reason} Original spell text shown.`);
+  globalThis.ui?.notifications?.warn(`PF2e Chat Card Clarity — ${name}: ${reason} Original spell text shown.`);
 }
 export function startLiveClock() { started = Date.now(); }
 function prune(now) {
@@ -275,21 +262,13 @@ async function waitForConnection(card) {
 export function onCreateMessage(message) {
   const now = Date.now();
   prune(now);
-  if (!visibleSpell(message) || (!setting('autoRequest') && !summaryMode()) || !isNewMessage(message, now, started)) return;
+  if (!visibleSpell(message) || !isNewMessage(message, now, started)) return;
   if (recent.has(message.id)) return;
   recent.set(message.id, { expires: now + LIVE_MS, attempted: false, autoRequest: setting('autoRequest'),
-    content: spellContent(message.item, summaryMode(), summaryMode() ? summaryStyle() : undefined).catch(() => null) });
+    content: spellContent(message.item, summaryStyle()).catch(() => null) });
   // Creation and chat rendering may arrive in either order.
   const root = rendered.get(message.id)?.root.deref();
   if (root) onRenderMessage(message, root);
-}
-function markerStyle(section) {
-  const color = setting('color');
-  const hex = /^#[0-9a-f]{6}$/i.test(color) ? color.slice(1) : 'ffeb00';
-  const rgb = [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16));
-  const opacity = Number(setting('opacity'));
-  const alpha = Number.isFinite(opacity) ? Math.max(0.05, Math.min(0.5, opacity)) : 0.3;
-  section.style.setProperty('--psh-color', `rgba(${rgb.join(',')},${alpha})`);
 }
 export function onRenderMessage(message, root) {
   if (!visibleSpell(message)) return;
@@ -301,29 +280,29 @@ export function onRenderMessage(message, root) {
   rendered.set(message.id, { root: new WeakRef(root), expires: Math.max(now + LIVE_MS, recent.get(message.id)?.expires ?? 0) });
   const token = {};
   generation.set(section, token);
-  clearCard(section);
-  const mode = summaryMode(), signal = session.signal;
+  clearSummary(section);
+  const signal = session.signal;
   const currentMessage = () => game.messages ? game.messages.get(message.id) : message;
-  const valid = () => !signal.aborted && summaryMode() === mode && generation.get(section) === token
+  const valid = () => !signal.aborted && generation.get(section) === token
     && root.querySelector(CARD) === section && visibleSpell(currentMessage());
   void (async () => {
     const live = recent.get(message.id);
     let content;
     const source = message.item.system?.description?.value;
-    try { content = await spellContent(message.item, mode, mode ? summaryStyle() : undefined); } catch {
-      if (mode && live && live.expires >= Date.now() && valid() && paintable(section) && section.isConnected
+    try { content = await spellContent(message.item, summaryStyle()); } catch {
+      if (live && live.expires >= Date.now() && valid() && paintable(section) && section.isConnected
         && currentMessage()?.item.system?.description?.value === source) warnLive(live, currentMessage(), new ProviderError('render'));
       return;
     }
     if (!content || !valid()) return;
     const eligibleLive = async () => live && recent.get(message.id) === live && live.expires >= Date.now()
       && (await live.content)?.hash === content.hash && valid() && paintable(section)
-      && (await spellContent(currentMessage()?.item, mode, mode ? summaryStyle() : undefined))?.hash === content.hash && valid();
+      && (await spellContent(currentMessage()?.item, summaryStyle()))?.hash === content.hash && valid();
     const notice = async error => {
       if (await eligibleLive() && section.isConnected) warnLive(live, currentMessage(), error);
     };
-    let clauses;
-    try { clauses = await cache.get(content.hash, content.text); } catch {
+    let summary;
+    try { summary = await cache.get(content.hash, content.sections); } catch {
       await notice(new ProviderError('cache'));
       return;
     }
@@ -332,7 +311,7 @@ export function onRenderMessage(message, root) {
       if (!valid() || !paintable(section)) return;
       if (!live.attempted) {
         live.attempted = true;
-        if (clauses === null && !maintenance && !forceBulk && live.autoRequest && setting('autoRequest')) {
+        if (summary === null && !maintenance && !forceBulk && live.autoRequest && setting('autoRequest')) {
           live.request = Promise.resolve().then(() => {
             let config;
             try { config = providerConfig(); } catch { throw new ProviderError('config'); }
@@ -341,12 +320,12 @@ export function onRenderMessage(message, root) {
               const eligibleCard = () => {
                 const current = currentMessage();
                 const card = rendered.get(message.id)?.root.deref()?.querySelector(CARD);
-                return !signal.aborted && summaryMode() === mode && setting('autoRequest') && live.expires >= Date.now() && current && visibleSpell(current)
+                return !signal.aborted && setting('autoRequest') && live.expires >= Date.now() && current && visibleSpell(current)
                   && paintable(card) ? card : null;
               };
               if (!await waitForConnection(eligibleCard)) return false;
               const current = currentMessage();
-              if (!current || (await spellContent(current.item, mode, mode ? summaryStyle() : undefined))?.hash !== content.hash || !eligibleCard()?.isConnected) return false;
+              if (!current || (await spellContent(current.item, summaryStyle()))?.hash !== content.hash || !eligibleCard()?.isConnected) return false;
               if (!admitted) {
                 // Long attempts must not expire merely because the initial new-cast window elapsed.
                 admitted = true;
@@ -358,17 +337,15 @@ export function onRenderMessage(message, root) {
           });
         }
       }
-      if (clauses === null && live.request) {
-        try { clauses = await live.request; } catch (error) {
+      if (summary === null && live.request) {
+        try { summary = await live.request; } catch (error) {
           if (setting('autoRequest')) await notice(error);
           return;
         }
       }
     }
-    if (clauses && valid() && paintable(section) && (await spellContent(currentMessage()?.item, mode, mode ? summaryStyle() : undefined))?.hash === content.hash && valid() && paintable(section)) {
-      if (mode) {
-        try { showSummary(section, content, clauses); } catch { await notice(new ProviderError('render')); }
-      } else { markerStyle(section); highlightClauses(section, clauses); }
+    if (summary && valid() && paintable(section) && (await spellContent(currentMessage()?.item, summaryStyle()))?.hash === content.hash && valid() && paintable(section)) {
+      try { showSummary(section, content, summary); } catch { await notice(new ProviderError('render')); }
     }
   })().catch(() => {
     // Chat must always remain usable; details from a provider are never logged.

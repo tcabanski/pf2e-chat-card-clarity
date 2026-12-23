@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { RequestQueue, isNewMessage, isDesignatedGM, saveProviderKey, hasProviderKey, testProviderConnection, processCompendium, clearCache, saveImport } from '../scripts/runtime.js';
+import { ID, RequestQueue, isNewMessage, isDesignatedGM, saveProviderKey, hasProviderKey, testProviderConnection, processCompendium, clearCache, saveImport } from '../scripts/runtime.js';
 
 function deferred() {
   let resolve;
@@ -70,6 +70,8 @@ test('browser key persists for exact endpoint, world and GM independent of desig
   assert.equal(hasProviderKey(url), true);
   gmId = game.user.id;
   assert.equal(rows.size, 1);
+  assert.equal(ID, 'pf2e-chat-card-clarity');
+  assert.ok([...rows.keys()][0].startsWith(`${ID}.apiKey.`));
   // Fresh module instance reads persisted browser storage, not a module variable.
   const reloaded = await import('../scripts/runtime.js?reload');
   assert.equal(reloaded.hasProviderKey(url), true);
@@ -125,7 +127,7 @@ test('test connection uses current values, never sends a saved key to a differen
   let status = 200;
   t.mock.method(globalThis, 'fetch', async (endpoint, options) => {
     calls.push([endpoint, options.headers.Authorization, JSON.parse(options.body)]);
-    return status === 200 ? Response.json({ choices: [{ message: { content: '[]' } }] }) : new Response('private detail', { status });
+    return status === 200 ? Response.json({ choices: [{ message: { content: JSON.stringify({ sections: [{ id: 0, bullets: ['Movement: Once per turn.'] }] }) } }] }) : new Response('private detail', { status });
   });
   saveProviderKey(url, 'synthetic-key');
   const original = [...rows];
@@ -138,7 +140,7 @@ test('test connection uses current values, never sends a saved key to a differen
     [url, 'Bearer synthetic-key'], [other, undefined], [other, 'Bearer synthetic-new'], [url, undefined]
   ]);
   assert.equal(calls[0][2].model, 'unsaved-model');
-  assert.equal(calls[0][2].messages[1].content, 'The target can move only once per turn.');
+  assert.deepEqual(JSON.parse(calls[0][2].messages[1].content), { sections: [{ id: 0, kind: 'common', title: '', text: 'The target can move only once per turn.' }], context: [] });
   assert.deepEqual([...rows], original);
   status = 429;
   const timeout = t.mock.method(AbortSignal, 'timeout', () => new AbortController().signal);
@@ -149,14 +151,14 @@ test('test connection uses current values, never sends a saved key to a differen
     gmId = designation;
     await assert.rejects(processCompendium(), /Select this GM/);
     await assert.rejects(clearCache(), /Select this GM/);
-    await assert.rejects(saveImport({ version: 1, entries: [] }), /Select this GM/);
+    await assert.rejects(saveImport({ version: 3, entries: [] }), /Select this GM/);
   }
   gmId = 'gm';
   game.user.isGM = false;
   await assert.rejects(testProviderConnection(url, 'model', 'synthetic-new'), /Only GMs/);
   await assert.rejects(processCompendium(), /Select this GM/);
   await assert.rejects(clearCache(), /Select this GM/);
-  await assert.rejects(saveImport({ version: 1, entries: [] }), /Select this GM/);
+  await assert.rejects(saveImport({ version: 3, entries: [] }), /Select this GM/);
   assert.equal(calls.length, 5);
 });
 
@@ -189,8 +191,7 @@ test('Foundry settings and hooks register only on supported version, with opt-in
     game.user = game.users[0];
     game.settings.get = () => 'gm';
     assert.equal(on.has('renderSettingsConfig'), true);
-    assert.equal(settings.get('summaryMode').default, false);
-    assert.equal(settings.get('summaryMode').scope, 'client');
+    for (const name of ['summaryMode', 'prompt', 'color', 'opacity']) assert.equal(settings.has(name), false);
     assert.equal(settings.get('summaryPrompt').scope, 'client');
     assert.equal(settings.get('summaryPrompt').name, 'Summary prompt');
     assert.match(settings.get('summaryPrompt').default, /PF2e GM combat reference card/);
@@ -199,6 +200,7 @@ test('Foundry settings and hooks register only on supported version, with opt-in
       assert.equal(settings.get(name).scope, 'client');
     }
     assert.equal(settings.get('autoRequest').default, false);
+    assert.equal(settings.get('autoRequest').scope, 'world');
     assert.equal(settings.get('providerUrl').scope, 'client');
     assert.equal(settings.get('model').scope, 'client');
     assert.equal(settings.has('key'), false);

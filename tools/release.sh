@@ -17,7 +17,7 @@ if [[ $(git branch --show-current) == main ]]; then
 fi
 python3 tools/build.py --version "$version"
 # Compare numeric components of all remote version tags, including prereleases.
-gh api --paginate --slurp repos/tcabanski/pf2e-spell-highlighter/tags | python3 -c '
+gh api --paginate --slurp repos/tcabanski/pf2e-chat-card-clarity/tags | python3 -c '
 import json, re, sys
 requested = tuple(map(int, sys.argv[1].split(".")))
 pages = json.load(sys.stdin)
@@ -31,10 +31,10 @@ if versions and requested <= max(versions):
 commit=$(git rev-parse HEAD)
 # The commit must already exist on GitHub. Creating the ref fails if the tag
 # exists, rather than accidentally publishing assets for a different commit.
-gh api repos/tcabanski/pf2e-spell-highlighter/git/refs -f ref="refs/tags/v$version" -f sha="$commit" >/dev/null
+gh api repos/tcabanski/pf2e-chat-card-clarity/git/refs -f ref="refs/tags/v$version" -f sha="$commit" >/dev/null
 # release create uploads assets to a draft before publishing the prerelease.
 gh release create "v$version" dist/module.zip dist/module.json \
-  --repo tcabanski/pf2e-spell-highlighter --verify-tag --prerelease \
-  --title "PF2e Spell Highlighter v$version" \
+  --repo tcabanski/pf2e-chat-card-clarity --verify-tag --prerelease \
+  --title "PF2e Chat Card Clarity v$version" \
   --notes 'Public test release. See README for setup, privacy, and limitations.'
-gh release view "v$version" --repo tcabanski/pf2e-spell-highlighter --json tagName,isPrerelease,assets,url
+gh release view "v$version" --repo tcabanski/pf2e-chat-card-clarity --json tagName,isPrerelease,assets,url

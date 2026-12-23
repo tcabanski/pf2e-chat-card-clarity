@@ -1,15 +1,15 @@
 {
-  "id": "pf2e-spell-highlighter",
-  "title": "PF2e Spell Highlighter",
-  "description": "Highlight or summarize spell rules in the designated GM's chat.",
-  "version": "0.2.3",
+  "id": "pf2e-chat-card-clarity",
+  "title": "PF2e Chat Card Clarity",
+  "description": "Summarize spell rules in the designated GM's chat for quick reference.",
+  "version": "0.3.0",
   "compatibility": { "minimum": "14", "verified": "14", "maximum": "14" },
   "relationships": {
     "systems": [{ "id": "pf2e", "type": "system", "compatibility": { "minimum": "8.0.0", "maximum": "8.999.999", "verified": "8.7.2" } }]
   },
   "esmodules": ["scripts/main.js"],
   "styles": ["styles/highlighter.css"],
-  "url": "https://github.com/tcabanski/pf2e-spell-highlighter",
-  "manifest": "https://raw.githubusercontent.com/tcabanski/pf2e-spell-highlighter/main/module.json",
-  "download": "https://github.com/tcabanski/pf2e-spell-highlighter/releases/download/v0.2.3/module.zip"
+  "url": "https://github.com/tcabanski/pf2e-chat-card-clarity",
+  "manifest": "https://raw.githubusercontent.com/tcabanski/pf2e-chat-card-clarity/main/module.json",
+  "download": "https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.3.0/module.zip"
 }

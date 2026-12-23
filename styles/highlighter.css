@@ -1,7 +1,3 @@
-.psh-highlight {
-  background: var(--psh-color, rgba(255,235,0,.30));
-}
-
 .application.psh-cache-menu,
 .application.psh-cache-dialog {
   min-width: 0;
@@ -120,19 +116,19 @@
 }
 
 .psh-setting[data-psh-prompt-reset],
-.psh-setting:has(textarea:is([name$=".summaryPrompt"], [name$=".prompt"])) {
+.psh-setting:has(textarea[name$=".summaryPrompt"]) {
   flex-flow: column nowrap;
   align-items: stretch;
 }
 
 .psh-setting[data-psh-prompt-reset] > :is(.form-fields, .hint),
-.psh-setting:has(textarea:is([name$=".summaryPrompt"], [name$=".prompt"])) > :is(label, .form-fields, .hint) {
+.psh-setting:has(textarea[name$=".summaryPrompt"]) > :is(label, .form-fields, .hint) {
   width: 100%;
   min-width: 0;
   flex: 0 1 auto;
 }
 
-.psh-setting textarea:is([name$=".summaryPrompt"], [name$=".prompt"]) {
+.psh-setting textarea[name$=".summaryPrompt"] {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
@@ -154,7 +150,7 @@
   .psh-setting range-picker input[type="number"] {
     font-size: 16px;
   }
-  .psh-setting:has(textarea:is([name$=".summaryPrompt"], [name$=".prompt"])) textarea:is([name$=".summaryPrompt"], [name$=".prompt"]) {
+  .psh-setting:has(textarea[name$=".summaryPrompt"]) textarea[name$=".summaryPrompt"] {
     font-size: 16px;
   }
   .form-group.psh-setting {
@@ -198,11 +194,63 @@
 }
 
 /* Keep the native PF2e chat typography and controls. */
-.psh-summary { margin: .25em 0; padding-inline-start: 1.25em; overflow-wrap: anywhere; }
-.psh-summary li { margin-block: .2em; line-height: 1.4; }
-.psh-summary ul { margin: .1em 0; padding-inline-start: 1em; list-style: circle; }
-.psh-summary a.content-link { display: inline-block; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
-button.psh-summary-toggle { display: block; width: auto; max-width: 100%; min-height: 32px; height: auto; margin: .25em 0; padding: 2px 8px; font: inherit; color: inherit; background: transparent; border: 0; text-decoration: underline; cursor: pointer; white-space: normal; }
-.pf2e.chat-card button.psh-summary-toggle:is(:hover, :focus) { color: inherit; background: transparent; text-shadow: none; box-shadow: none; }
-.pf2e.chat-card button.psh-summary-toggle:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
-@media (any-pointer: coarse) { button.psh-summary-toggle { min-height: 44px; min-width: 44px; } }
+.psh-summary {
+  min-width: 0;
+  max-width: 100%;
+  margin: .25em 0;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+.psh-summary a:is(.inline-roll, .inline-damage, .inline-template, [data-roll], [data-damage-roll], [data-roll-type="damage"], [data-pf2-effect-area], [data-effect-area]),
+.psh-summary a.content-link {
+  display: inline-block;
+  box-sizing: border-box;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.psh-summary :is(ul, ol) { margin: .2em 0; padding-inline-start: 1.25em; }
+.psh-summary ul { list-style: disc; }
+.psh-summary ul ul { list-style: circle; }
+.psh-summary ol { list-style: decimal; }
+.psh-summary details > p { margin: .2em 0 .4em; }
+.psh-summary li { margin-block: .2em; }
+.psh-summary strong { font-weight: bold; }
+.psh-summary :is(h1, h2, h3, h4, h5, h6) {
+  margin: .6em 0 .2em;
+  font: inherit;
+  font-weight: bold;
+  border: 0;
+  color: inherit;
+}
+.psh-summary details { min-width: 0; margin-block: .25em; }
+.psh-summary details > summary {
+  display: list-item;
+  list-style: revert;
+  padding-block: .3em;
+  min-height: 24px;
+  cursor: pointer;
+}
+.psh-summary details > summary::marker { content: normal; }
+.psh-summary details[open] > summary { font-weight: bold; }
+.psh-summary-option-hint { font-size: .9em; font-weight: normal; }
+.psh-summary > button {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 32px;
+  height: auto;
+  white-space: normal;
+  margin-block: .25em;
+}
+.psh-summary details > summary:focus-visible,
+.psh-summary > button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+@media (any-pointer: coarse), (max-width: 700px) {
+  .psh-summary details > summary, .psh-summary > button { min-height: 44px; }
+}
+button.psh-summary-toggle:not(.psh-summary > button) { display: block; width: auto; max-width: 100%; min-height: 32px; height: auto; margin: .25em 0; padding: 2px 8px; font: inherit; color: inherit; background: transparent; border: 0; text-decoration: underline; cursor: pointer; white-space: normal; }
+.pf2e.chat-card button.psh-summary-toggle:not(.psh-summary > button):is(:hover, :focus) { color: inherit; background: transparent; text-shadow: none; box-shadow: none; }
+.pf2e.chat-card button.psh-summary-toggle:not(.psh-summary > button):focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+@media (any-pointer: coarse) { button.psh-summary-toggle:not(.psh-summary > button) { min-height: 44px; min-width: 44px; } }

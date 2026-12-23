@@ -1,6 +1,6 @@
 {
-  "name": "pf2e-spell-highlighter",
-  "version": "0.2.3",
+  "name": "pf2e-chat-card-clarity",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "scripts": {

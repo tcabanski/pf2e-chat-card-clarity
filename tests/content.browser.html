@@ -1,57 +1,136 @@
 <!doctype html>
+<html lang="en">
 <meta charset="utf-8">
 <title>Spell content browser tests</title>
+<link rel="stylesheet" href="../styles/highlighter.css">
 <pre id="result">RUNNING</pre>
-<section id="content"></section>
+<section id="content" style="max-width:320px"></section>
 <script type="module">
-import { spellContent, validateClauses, highlightClauses, clearHighlights } from '../scripts/content.js';
+import { spellContent } from '../scripts/content.js';
+import { showSummary, clearSummary, clearSummaries, validateSummary } from '../scripts/summary.js';
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
 const result = document.getElementById('result');
 const root = document.getElementById('content');
 const item = value => ({ type: 'spell', system: { description: { value, gm: 'Not public narrative' } } });
-const highlights = () => [...root.querySelectorAll('.psh-highlight')].map(node => node.textContent);
+const output = content => ({ sections: content.sections.map(({ id, text }) => ({ id, bullets: [text] })) });
+const throws = (fn, message) => { let threw = false; try { fn(); } catch { threw = true; } assert(threw, message); };
 try {
-  const source = '<p>Only <b>allies</b>&nbsp;can pass 🐉.</p><p>Not @UUID[Compendium.pf2e.conditionitems.Item.Fleeing] or @UUID[Compendium.pf2e.conditionitems.Item.Slowed]{Slowed 2}. @Damage[2d6[fire]]</p><script>window.bad = true<\/script>';
-  const first = await spellContent(item(source));
-  const second = await spellContent({ ...item(source), actor: { level: 20 }, name: 'Actor spell' });
-  assert(first.text === 'Only allies can pass 🐉. Not Fleeing or Slowed 2. @Damage[2d6[fire]]', 'source narrative/enrichers');
-  assert(first.hash === second.hash && /^[0-9a-f]{16}$/.test(first.hash), 'same source fingerprint');
-  assert((await spellContent(item(source + ' Changed.'))).hash !== first.hash, 'changed fingerprint');
+  const first = await spellContent(item('<p>Only <b>allies</b>&nbsp;can pass 🐉.</p><p>Not @UUID[Actor.abcdefghijklmnop]{a creature}. @Damage[2d6[fire]]</p>'));
+  assert(first.text === 'Only allies can pass 🐉. Not {{0}}. {{1}}', 'flat source comparison unchanged');
+  assert(first.sections.length === 2 && first.sections.every(s => s.kind === 'common'), 'ordinary paragraph boundaries');
+  assert(!JSON.stringify(first.sections).includes('abcdefghijklmnop') && !JSON.stringify(first.context).includes('abcdefghijklmnop'), 'no private identifiers in provider data');
+  assert(/^s3:[0-9a-f]{16}$/.test(first.hash), 'versioned fingerprint');
   assert(await spellContent(item('<p>&nbsp;</p>')) === null, 'empty HTML');
-  assert((await spellContent(item('[[/r 1d6]] and [[/r 1d8]]{a roll}'))).text === '[[/r 1d6]] and a roll', 'label only the intended roll');
-  assert(!window.bad, 'inert source');
+  for (const raw of ['<p hidden>Invisible</p>', '<script>window.bad = true<\/script>', '<p>Before <img alt="image"> after</p>']) {
+    let rejected = false;
+    try { await spellContent(item(raw)); } catch { rejected = true; }
+    assert(rejected && !window.bad, 'unsafe, hidden or ambiguous source not summarized');
+  }
 
-  root.innerHTML = '<p>Only allies can pass 🐉.</p><hr class="item-block-divider"><p>Only <b>allies</b>&nbsp;can pass 🐉.</p><p>Not <a>Fleeing</a> or <a>Slowed 2</a>. <a class="inline-roll">2d6 fire</a></p><p>foo <img alt="widget"> bar.</p><p>Repeated text. Repeated text.</p><p hidden>Invisible passage.</p>';
-  const original = root.innerHTML;
-  const fullText = root.textContent;
-  const bold = root.querySelector('b');
-  const link = root.querySelector('a');
+  const names = ['Aster, the Bright', 'Bramble', 'Cinder, Night’s End', 'Dusk', 'Ember', 'Fern', 'Grove'];
+  const movement = 'Gargantuan; Speed 100 feet, climb 50 feet, fly 80 feet, swim 40 feet;';
+  const rawChoices = '<p>Choose one of the following forms.</p><p>All forms last 1 round.</p><ul>' + names.map((name, i) => `<li><p><strong>${name}</strong> ${i === 6 ? movement : 'Speed 20 feet;'} <strong>Arrive</strong> (cold) <em>Pulse.</em> @Damage[${i + 1}d6[cold]]; <strong>Depart</strong> @Template[burst|distance:10]{Area} affects only foes.</p></li>`).join('') + '</ul><p>Do not repeat a form.</p>';
+  // The choice cue is in the introductory paragraph, before the common duration paragraph.
+  const choiceContent = await spellContent(item(rawChoices));
+  const sections = choiceContent.sections;
+  assert(sections.length === 24 && sections.filter(s => s.kind === 'choice').length === 7, 'seven source choices split into movement and phases, common paragraphs retained');
+  assert(sections.filter(s => s.kind === 'choice').map(s => s.title).join('|') === names.join('|'), 'exact authored names including punctuation');
+  for (const option of sections.filter(s => s.kind === 'choice')) {
+    assert(sections[option.id + 1].kind === 'phase' && sections[option.id + 2].kind === 'phase' && sections[option.id + 1].group === option.id && sections[option.id + 2].group === option.id, 'phase group follows option');
+  }
+  const valid = output(choiceContent);
+  validateSummary(valid, sections);
+  const swapped = structuredClone(valid);
+  [swapped.sections[3].bullets, swapped.sections[4].bullets] = [swapped.sections[4].bullets, swapped.sections[3].bullets];
+  throws(() => validateSummary(swapped, sections), 'cannot swap phase tokens');
+  const renderChoices = rawChoices.replace(/@Damage\[(\d+d6\[cold\])\]/g, '<a class="inline-damage">$1</a>').replaceAll('@Template[burst|distance:10]{Area}', '<a data-effect-area>Area</a>');
+  root.innerHTML = '<p><button>Native stat</button></p><hr class="item-block-divider">' + renderChoices;
+  const original = [...root.childNodes];
+  const controls = [...root.querySelectorAll('a')];
   let clicks = 0;
-  link.addEventListener('click', () => clicks++);
-  const clauses = validateClauses(['Only allies can pass 🐉.', 'allies can pass', 'Not Fleeing or Slowed 2.'], first.text);
-  highlightClauses(root, [...clauses, clauses[0], 'Repeated text.', 'Invisible passage.', 'foo bar.', 'nonexistent']);
-  assert(highlights().join('|') === 'Only |allies|\u00a0can pass 🐉.|Not | or |.', 'exact, cross-markup, overlaps merged, stats/repetition/widgets omitted');
-  assert(root.querySelector('b') === bold && root.querySelector('a') === link && !link.querySelector('.psh-highlight'), 'existing elements retained and links not wrapped');
-  assert(root.textContent === fullText, 'text preserved');
-  link.click();
-  assert(clicks === 1, 'link events retained');
-  highlightClauses(root, clauses);
-  assert(!root.querySelector('.psh-highlight .psh-highlight'), 'no nested markers on rerender');
-  clearHighlights(root);
-  assert(root.innerHTML === original, 'clear restores rendered markup');
-  link.click();
-  assert(clicks === 2, 'events survive clear');
+  controls[0].addEventListener('click', () => clicks++);
+  const short = structuredClone(valid);
+  short.sections[sections.findLast(s => s.kind === 'choice').id].bullets = ['Speed: 100 ft.']; // UI preserves authored choice mechanics even when model omits modes.
+  showSummary(root, choiceContent, short);
+  const details = [...root.querySelectorAll('details')];
+  assert(details.length === 7 && details.every(d => !d.open && !d.querySelector('details')), 'flat, initially closed option disclosures');
+  assert(details.at(-1).querySelector('p').textContent === 'Gargantuan; Speed 100 ft., climb 50 ft., fly 80 ft., swim 40 ft.', 'verbatim compact size and all four movement modes');
+  assert(controls.every(node => root.querySelector('.psh-summary').contains(node)), 'all native controls moved, not cloned');
+  const toggle = root.querySelector('.psh-summary-toggle');
+  const bulk = root.querySelector('.psh-summary-expand');
+  details[0].querySelector('summary').click();
+  assert(details[0].open, 'native disclosure opens');
+  controls[0].click();
+  details[1].querySelector('summary').click();
+  assert(details[1].open && !details[0].open, 'opening another option shows only that option');
+  assert(bulk.textContent === 'Expand all', 'per-card bulk control visible');
+  toggle.focus(); toggle.click();
+  assert(toggle.textContent === 'Show summary' && original.every((node, i) => [...root.childNodes].filter(n => n !== toggle)[i] === node), 'original nodes restored in place');
+  assert(document.activeElement === toggle, 'original toggle keeps focus');
+  controls[0].click(); toggle.click();
+  assert(details[1].open && !details[0].open, 'selection survives original toggle');
+  bulk.click();
+  assert(details.every(d => d.open) && bulk.textContent === 'Collapse all', 'expand all');
+  const second = document.createElement('section');
+  document.body.append(second);
+  second.innerHTML = renderChoices;
+  showSummary(second, choiceContent, valid);
+  assert([...second.querySelectorAll('details')].every(d => !d.open), 'independent card state');
+  bulk.click();
+  assert(details.every(d => !d.open), 'collapse all');
+  clearSummaries();
+  assert(original.every((node, i) => root.childNodes[i] === node) && !second.querySelector('.psh-summary'), 'cleanup restores both original cards');
+  controls[0].click();
+  assert(clicks === 3, 'native listeners preserved through toggles and cleanup');
+  second.remove();
 
-  root.innerHTML = '<p>before, </p><p>after</p>';
-  const paragraph = root.querySelector('p');
-  paragraph.append('adjacent', ' text!');
-  highlightClauses(root, ['adjacent text!', 'before, adjacent', 'after']);
-  assert(highlights().join('|') === 'before, |adjacent| text!|after', 'adjacent text nodes and multiple clauses');
-  clearHighlights(root);
-  assert(paragraph.textContent === 'before, adjacent text!', 'adjacent text preserved');
+  const ordinary = '<p>Deal @Damage[2d6[electricity]]. Roll once.</p><p>Repeat against another target within 15 feet.</p><ul><li><strong>Range</strong> 15 feet.</li><li><strong>Restriction</strong> No repeated target.</li></ul><p><strong>Heightened (+1)</strong> Add 1d6 damage.</p>';
+  const plain = await spellContent(item(ordinary));
+  assert(plain.sections.length === 5 && plain.sections.every(s => s.kind === 'common'), 'ordinary multi-paragraph spell and lists are not choices');
+  assert(plain.sections.at(-1).title === 'Heightened (+1)', 'heightened heading from source');
+
+  const chainRaw = '<p>Arc for 3d8 damage to each target in succession. End the chain on a critical success or whenever the caster wishes.</p><hr><p><strong>Heightened (+1)</strong> Increase damage by 1d8.</p>';
+  const chain = await spellContent(item(chainRaw));
+  assert(chain.sections.map(s => s.id).join(',') === '0,1' && chain.sections.every(s => s.kind === 'common') && chain.sections[1].title === 'Heightened (+1)', 'untagged chain source section IDs and heightening');
+  root.innerHTML = chainRaw;
+  showSummary(root, chain, { sections: [
+    { id: 0, bullets: ['Damage: 3d8 per successive target', 'Ends: Any critical success; caster can stop anytime'] },
+    { id: 1, bullets: ['Heightened (+1): +1d8 damage'] }
+  ] });
+  const chainSummary = root.querySelector('.psh-summary');
+  const chainToggle = root.querySelector('.psh-summary-toggle');
+  const heightened = chainSummary.querySelector('ul:last-child > li:only-child');
+  assert(heightened?.textContent === 'Heightened (+1): +1d8 damage' && heightened.querySelector('strong')?.textContent === 'Heightened (+1):' && chainSummary.textContent.split('Heightened (+1)').length === 2 && !chainSummary.querySelector('.psh-summary-heading'), 'heightening stays inline and is labeled only once');
+  assert(chainSummary.innerText.includes('Any critical success') && chainSummary.innerText.includes('caster can stop anytime') && !root.querySelector('details'), 'both chain stopping rules visible without disclosures');
+  assert(chainToggle.textContent === 'Show original', 'chain summary displayed immediately');
+  chainToggle.click();
+  assert(!root.querySelector('.psh-summary') && root.querySelector('hr') && chainToggle.textContent === 'Show summary', 'chain toggles to original immediately');
+  chainToggle.click();
+  assert(root.querySelector('.psh-summary') === chainSummary && chainToggle.textContent === 'Show original', 'chain toggles back immediately');
+  clearSummary(root);
+
+  const phase = await spellContent(item('<p><strong>Arrive</strong> Make @Check[reflex].</p><p><strong>Depart</strong> Move 10 feet.</p><h3>Critical Success</h3><p>No effect.</p><p><strong>Failure</strong> Fall.</p><ol><li>Choose a tile.</li><li>Move there.</li></ol>'));
+  assert(phase.sections.map(s => s.kind).join(',') === 'phase,phase,outcome,outcome,step,step', 'standalone phases, degree headings and genuine ordered steps');
+  root.innerHTML = '<p><strong>Arrive</strong> Make <a data-pf2-check="reflex">Reflex</a>.</p><p><strong>Depart</strong> Move 10 feet.</p><h3>Critical Success</h3><p>No effect.</p><p><strong>Failure</strong> Fall.</p><ol><li>Choose a tile.</li><li>Move there.</li></ol>';
+  const phaseOutput = output(phase);
+  phaseOutput.sections[0].bullets = ['Range, origin: {{0}}', '> Restrictions: Foes only.'];
+  showSummary(root, phase, phaseOutput);
+  assert(root.querySelector('.psh-summary-steps').children.length === 2 && !root.querySelector('details'), 'ordinary sequential flow stays visible');
+  assert(root.querySelector('.psh-summary strong').textContent === 'Range, origin:', 'comma labels bold deterministically');
+  clearSummary(root);
+  const markup = root.innerHTML;
+  root.querySelector('a').hidden = true;
+  throws(() => showSummary(root, phase, phaseOutput), 'hidden native control must fall back');
+  assert(!root.querySelector('.psh-summary'), 'fallback no summary');
+  root.innerHTML = markup.replace('data-pf2-check="reflex"', 'data-pf2-check="will"');
+  throws(() => showSummary(root, phase, phaseOutput), 'mismatched native control must fall back');
+  const opaque = await spellContent(item('<p>@Damage[1d6[fire]] @Damage[2d6[cold]]</p>'));
+  root.innerHTML = '<p><a class="inline-damage">Damage</a> <a class="inline-damage">Damage</a></p>';
+  throws(() => showSummary(root, opaque, output(opaque)), 'indistinguishable adjacent controls fall back');
   result.textContent = 'PASS';
 } catch (error) {
   result.textContent = `FAIL: ${error.stack}`;
   throw error;
 }
 </script>
+</html>

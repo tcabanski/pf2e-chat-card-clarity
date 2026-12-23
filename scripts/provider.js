@@ -1,5 +1,4 @@
 import { effectiveSummaryPrompt, validateSummary, SummaryPlaceholderError } from './summary.js';
-import { validateClauses } from './content.js';
 
 const MAX_RESPONSE_BYTES = 128 * 1024;
 const reasons = {
@@ -83,8 +82,8 @@ export function validateProviderKey(key) {
 export function validateProviderConfig(config) {
   const url = validateProviderUrl(config?.url);
   if (typeof config.model !== 'string' || !config.model.trim()) throw new Error('Set a provider model.');
-  if (typeof config.prompt !== 'string' || !config.prompt.trim()) throw new Error('Set an extraction prompt.');
-  return { url, model: config.model.trim(), key: validateProviderKey(config.key), prompt: config.prompt };
+  if (config.summaryPrompt != null && typeof config.summaryPrompt !== 'string') throw new Error('Enter a valid summary prompt.');
+  return { url, model: config.model.trim(), key: validateProviderKey(config.key), summaryPrompt: config.summaryPrompt };
 }
 
 async function readBody(response) {
@@ -123,7 +122,7 @@ function httpError(response) {
   return new ProviderError(status === 408 ? 'timeout' : status === 429 ? 'rate' : status >= 500 ? 'server' : 'http', status, Math.max(0, delay || 0));
 }
 
-export async function requestClauses(text, config, signal, summary, attempt = 1) {
+export async function requestSummary(content, config, signal, attempt = 1) {
   const started = performance.now();
   let status, failure;
   const timeout = AbortSignal.timeout(Math.round(timeoutSeconds(config?.requestTimeout) * 1000));
@@ -132,15 +131,15 @@ export async function requestClauses(text, config, signal, summary, attempt = 1)
     requestSignal.throwIfAborted();
     let validated;
     try { validated = validateProviderConfig(config); } catch { throw new ProviderError('config'); }
-    const { url, model, key, prompt } = validated;
-    if (typeof text !== 'string') throw new ProviderError('structure');
+    const { url, model, key, summaryPrompt } = validated;
+    if (!Array.isArray(content?.sections) || !content.sections.length) throw new ProviderError('structure');
     const response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
       body: JSON.stringify({
         model,
-        messages: [{ role: 'system', content: summary ? effectiveSummaryPrompt(prompt) : prompt }, { role: 'user', content: summary ? JSON.stringify({ description: text, context: summary.context }) : text }],
-        max_tokens: summary ? 8192 : 4096,
+        messages: [{ role: 'system', content: effectiveSummaryPrompt(summaryPrompt) }, { role: 'user', content: JSON.stringify({ sections: content.sections, context: content.context }) }],
+        max_tokens: 8192,
         stream: false,
       }),
       signal: requestSignal,
@@ -163,7 +162,7 @@ export async function requestClauses(text, config, signal, summary, attempt = 1)
     if (typeof choice.message?.content !== 'string' || !choice.message.content.trim()) throw new ProviderError('incomplete');
     const value = parseJSON(choice.message.content);
     try {
-      return (summary ? validateSummary : validateClauses)(value, text);
+      return validateSummary(value, content.sections);
     } catch (error) {
       if (error instanceof SummaryPlaceholderError) throw new ProviderError('placeholders', undefined, 0, error.counts);
       throw new ProviderError('structure');
@@ -173,7 +172,7 @@ export async function requestClauses(text, config, signal, summary, attempt = 1)
       : error instanceof ProviderError ? error : new ProviderError('network');
     throw failure;
   } finally {
-    if (config?.debugLogging === true) console.debug('Spell Highlighter', {
+    if (config?.debugLogging === true) console.debug('PF2e Chat Card Clarity', {
       category: failure?.category ?? 'success',
       status: Number.isInteger(status) && status >= 100 && status <= 599 ? status : undefined,
       attempt, elapsedMs: Math.round(performance.now() - started),

@@ -4,23 +4,26 @@
 <link rel="stylesheet" href="../styles/highlighter.css">
 <pre id="result">RUNNING</pre>
 <script type="module">
-import { DEFAULT_PROMPT, cache, startLiveClock, onCreateMessage, onRenderMessage, processCompendium, hasProviderKey, clearCache, saveImport, onDesignationChange, onSummaryPromptChange } from '../scripts/runtime.js';
+import { cache, startLiveClock, onCreateMessage, onRenderMessage, processCompendium, hasProviderKey, clearCache, saveImport, onDesignationChange, onSummaryPromptChange } from '../scripts/runtime.js';
 import { spellContent } from '../scripts/content.js';
 import { showSummary, clearSummary, DEFAULT_SUMMARY_PROMPT, effectiveSummaryPrompt } from '../scripts/summary.js';
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
-const settings = { gmId: 'test-gm', autoRequest: true, providerUrl: 'https://example.invalid/v1/chat/completions', model: 'synthetic', prompt: 'Exact clauses only.', concurrency: 2, retryOnce: false, requestTimeout: 60, debugLogging: false };
+const settings = { gmId: 'test-gm', autoRequest: true, providerUrl: 'https://example.invalid/v1/chat/completions', model: 'synthetic', summaryPrompt: DEFAULT_SUMMARY_PROMPT, concurrency: 2, retryOnce: false, requestTimeout: 60, debugLogging: false };
 globalThis.game = { world: { id: 'test-world' }, user: { isGM: true, id: 'test-gm' }, settings: { get: (_, key) => settings[key] }, packs: new Map() };
+const structured = (sections, bullets) => ({ sections: sections.map(({ id, text }) => ({ id, bullets: bullets ?? [text] })) });
+const requestData = options => JSON.parse(JSON.parse(options.body).messages[1].content);
+const reply = value => Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(value) } }] });
 let calls = 0;
 let fail = false;
 let authStatus = 0;
 globalThis.fetch = async (_url, options) => {
   calls++;
-  const body = JSON.parse(options.body);
-  assert(body.messages[1].content.startsWith('Only '), 'outbound narrative only');
+  const data = requestData(options);
+  assert(data.sections[0].text.startsWith('Only ') && !JSON.stringify(data).includes('private synthetic note'), 'outbound spell narrative only');
   assert(!options.headers.Authorization, 'provider key is optional');
   if (authStatus) return new Response('private provider error', { status: authStatus });
   if (fail) return new Response('', { status: 503 });
-  return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify([body.messages[1].content]) } }] });
+  return reply(structured(data.sections));
 };
 const item = text => ({ type: 'spell', system: { description: { value: `<p>${text}</p>`, gm: 'private synthetic note' } } });
 const msg = (id, text, extras = {}) => ({ id, timestamp: Date.now(), visible: true, isContentVisible: true, item: item(text), ...extras });
@@ -31,7 +34,7 @@ function card(text, attach = true) {
   if (attach) document.body.append(root);
   return root;
 }
-const marked = root => root.querySelector('.psh-highlight')?.textContent;
+const marked = root => root.querySelector('.psh-summary li')?.textContent;
 const pause = () => new Promise(resolve => setTimeout(resolve, 20));
 async function until(condition) {
   for (let i = 0; i < 100; i++) { if (await condition()) return; await pause(); }
@@ -51,32 +54,26 @@ try {
   Object.assign(game.settings, { register(_, key, options) { registered.set(key, options); }, registerMenu() {}, set() { writes++; } });
   await import('../scripts/main.js');
   hooks.get('init')();
-  const order = [...registered.keys()];
-  assert(order[order.indexOf('summaryPrompt') + 1] === 'prompt', 'prompts registered together');
+  assert(registered.has('summaryPrompt') && !registered.has('prompt') && !registered.has('summaryMode'), 'only summary prompt registered');
   const { CacheMenu } = await import('../scripts/menu.js');
   const menu = new CacheMenu();
   menu.element = document.createElement('section');
-  menu.element.innerHTML = '<button data-action="clear" data-idle></button>';
+  menu.element.innerHTML = '<button data-action="clear" data-idle>Clear summaries</button>';
   document.body.append(menu.element);
-  for (const mode of [true, false]) {
-    settings.summaryMode = mode;
-    await menu._onRender();
-    assert(menu.element.querySelector('[data-action="clear"]').textContent === (mode ? 'Clear summaries' : 'Clear highlights'), 'clear button names the active cache');
-  }
+  await menu._onRender();
+  assert(!menu.element.querySelector('[data-action="clear"]').disabled, 'designated GM can clear summaries');
   menu.element.remove();
   const settingsForm = () => {
     const form = document.createElement('form');
-    form.innerHTML = `<div class="form-group"><select name="pf2e-spell-highlighter.gmId"><option value="">Disabled</option><option value="test-gm">Test GM</option><option value="other-gm">Other GM</option></select></div>
-      <div class="form-group"><input name="pf2e-spell-highlighter.providerUrl" value="${settings.providerUrl}"></div>
-      <div class="form-group"><input name="pf2e-spell-highlighter.model" value="${settings.model}"></div>`;
-    form.insertAdjacentHTML('beforeend', '<div class="form-group"><input type="checkbox" name="pf2e-spell-highlighter.summaryMode"></div><div class="form-group"><label for="summary-prompt">Summary prompt</label><div class="form-fields"><input id="summary-prompt" name="pf2e-spell-highlighter.summaryPrompt"></div></div>');
+    form.innerHTML = `<div class="form-group"><select name="pf2e-chat-card-clarity.gmId"><option value="">Disabled</option><option value="test-gm">Test GM</option><option value="other-gm">Other GM</option></select></div>
+      <div class="form-group"><input name="pf2e-chat-card-clarity.providerUrl" value="${settings.providerUrl}"></div>
+      <div class="form-group"><input name="pf2e-chat-card-clarity.model" value="${settings.model}"></div>`;
+    form.insertAdjacentHTML('beforeend', '<div class="form-group"><label for="summary-prompt">Summary prompt</label><div class="form-fields"><input id="summary-prompt" name="pf2e-chat-card-clarity.summaryPrompt"></div></div>');
     for (const [name, type] of [['requestTimeout', 'range'], ['retryOnce', 'checkbox'], ['debugLogging', 'checkbox']]) {
-      form.insertAdjacentHTML('beforeend', `<div class="form-group"><label for="${name}">${name}</label><div class="form-fields"><input id="${name}" name="pf2e-spell-highlighter.${name}" type="${type}" min="5" max="180" value="60"></div></div>`);
+      form.insertAdjacentHTML('beforeend', `<div class="form-group"><label for="${name}">${name}</label><div class="form-fields"><input id="${name}" name="pf2e-chat-card-clarity.${name}" type="${type}" min="5" max="180" value="60"></div></div>`);
     }
     form.querySelector('#summary-prompt').defaultValue = settings.summaryPrompt ?? DEFAULT_SUMMARY_PROMPT;
-    form.querySelector('#summary-prompt').closest('.form-group').insertAdjacentHTML('afterend', '<div class="form-group"><label for="clause-prompt">Clause selection prompt</label><div class="form-fields"><input id="clause-prompt" name="pf2e-spell-highlighter.prompt"></div></div>');
-    form.querySelector('#clause-prompt').defaultValue = settings.prompt;
-    form.elements.namedItem('pf2e-spell-highlighter.gmId').value = settings.gmId;
+    form.elements.namedItem('pf2e-chat-card-clarity.gmId').value = settings.gmId;
     document.body.append(form);
     hooks.get('renderSettingsConfig')({}, form);
     return form;
@@ -85,11 +82,9 @@ try {
   game.user.isGM = false;
   let form = settingsForm();
   assert(!form.querySelector('input[type=password], #psh-clear-key, #psh-test-connection, [name$=".providerUrl"], [name$=".model"], [name$=".summaryMode"], [name$=".summaryPrompt"], [name$=".requestTimeout"], [name$=".retryOnce"], [name$=".debugLogging"], [data-psh-prompt-reset]'), 'player has no provider, summary or prompt reset controls');
-  assert(form.querySelector('#clause-prompt') instanceof HTMLInputElement, 'existing player clause field unchanged');
   form.remove();
   game.user.isGM = true;
   form = settingsForm();
-  assert(form.querySelector('[name$=".summaryMode"]'), 'GM can choose summary mode before designation');
   const prompt = form.querySelector('#summary-prompt');
   assert(prompt instanceof HTMLTextAreaElement && prompt.value === DEFAULT_SUMMARY_PROMPT && prompt.labels.length === 1, 'GM receives labeled editable default textarea');
   prompt.focus();
@@ -111,11 +106,11 @@ try {
   form.style.width = '';
   let password = form.querySelector('input[type=password]');
   assert(password && !password.name && !password.value, 'masked, unnamed blank key field');
-  const endpoint = form.elements.namedItem('pf2e-spell-highlighter.providerUrl');
+  const endpoint = form.elements.namedItem('pf2e-chat-card-clarity.providerUrl');
   endpoint.value = 'https://other.invalid/chat';
   endpoint.dispatchEvent(new Event('input', { bubbles: true }));
-  const designation = form.elements.namedItem('pf2e-spell-highlighter.gmId');
-  const model = form.elements.namedItem('pf2e-spell-highlighter.model');
+  const designation = form.elements.namedItem('pf2e-chat-card-clarity.gmId');
+  const model = form.elements.namedItem('pf2e-chat-card-clarity.model');
   model.value = 'unsaved-model';
   password.value = 'synthetic-key';
   const clearKey = form.querySelector('#psh-clear-key');
@@ -126,66 +121,59 @@ try {
     designation.dispatchEvent(new Event('change', { bubbles: true }));
     assert(!password.disabled && !clearKey.disabled && !connection.disabled && password.value === 'synthetic-key', 'designation does not gate or reset provider controls');
   };
-  const clause = form.querySelector('#clause-prompt');
   const reset = form.querySelector('[data-psh-prompt-reset] button');
   const resetGroup = reset.closest('.form-group');
   const resetStatus = resetGroup.querySelector('[role="status"]');
-  assert(clause instanceof HTMLTextAreaElement && clause.labels.length === 1 && reset.type === 'button' && !reset.name && reset.classList.contains('secondary'), 'native secondary reset and labeled multiline clause field');
-  assert(prompt.closest('.form-group').nextElementSibling === clause.closest('.form-group') && clause.closest('.form-group').nextElementSibling === resetGroup, 'reset directly follows both prompts');
+  assert(reset.type === 'button' && !reset.name && reset.classList.contains('secondary'), 'native secondary reset');
+  assert(prompt.closest('.form-group').nextElementSibling === resetGroup, 'reset directly follows prompt');
   let submits = 0;
   const watchSubmit = event => { submits++; event.preventDefault(); };
   form.addEventListener('submit', watchSubmit);
   const beforeCache = JSON.stringify(await cache.exportData());
-  const beforeMode = settings.summaryMode;
   const beforeCalls = calls;
-  const pendingValues = () => JSON.stringify([...new FormData(form)].filter(([name]) => ![prompt.name, clause.name].includes(name)));
+  const pendingValues = () => JSON.stringify([...new FormData(form)].filter(([name]) => name !== prompt.name));
   const beforeLocal = JSON.stringify(localStorage);
-  const mode = form.querySelector('[name$=".summaryMode"]');
-  for (const summary of [false, true]) {
-    settings.summaryMode = summary;
+  for (const clear of [false, true]) {
     const beforeSettings = JSON.stringify(settings);
-    mode.checked = summary;
-    clearKey.checked = summary;
+    clearKey.checked = clear;
     const otherValues = pendingValues();
-    const drafts = ['  Custom style\n\nUse fragments  ', 'Clause draft\nKeep exact spacing.\n'];
-    [prompt.value, clause.value] = drafts;
+    const draft = '  Custom style\n\nUse fragments  ';
+    prompt.value = draft;
     reset.focus();
     reset.click();
-    assert(prompt.value === DEFAULT_SUMMARY_PROMPT && clause.value === DEFAULT_PROMPT && reset.textContent === 'Undo reset', 'both exact defaults in either mode');
+    assert(prompt.value === DEFAULT_SUMMARY_PROMPT && reset.textContent === 'Undo reset', 'exact default restored');
     const resetData = new FormData(form);
-    assert(resetData.get(prompt.name) === DEFAULT_SUMMARY_PROMPT && resetData.get(clause.name) === DEFAULT_PROMPT, 'native save would submit both exact defaults');
+    assert(resetData.get(prompt.name) === DEFAULT_SUMMARY_PROMPT, 'native save would submit exact default');
     assert(resetStatus.textContent.includes('Save Changes') && document.activeElement === reset, 'inline feedback and focus after reset');
     hooks.get('renderSettingsConfig')({}, form);
     assert(form.querySelectorAll('[data-psh-prompt-reset]').length === 1 && form.querySelector('[data-psh-prompt-reset] button') === reset, 'same render keeps reset and undo');
     reset.click();
-    assert(prompt.value === drafts[0] && clause.value === drafts[1] && reset.textContent === 'Reset both prompts' && document.activeElement === reset, 'undo restores exact multiline drafts and focus');
-    for (const edited of [prompt, clause]) {
+    assert(prompt.value === draft && reset.textContent === 'Reset prompt' && document.activeElement === reset, 'undo restores exact multiline drafts and focus');
+    {
+      const edited = prompt;
       reset.click();
       edited.value = 'New draft\nWith edit';
       edited.dispatchEvent(new Event('input', { bubbles: true }));
-      assert(reset.textContent === 'Reset both prompts', 'editing either prompt invalidates undo');
-      const latest = [prompt.value, clause.value];
+      assert(reset.textContent === 'Reset prompt', 'editing prompt invalidates undo');
+      const latest = prompt.value;
       reset.click();
       reset.click();
-      assert(prompt.value === latest[0] && clause.value === latest[1], 'reset again undoes to latest drafts only');
+      assert(prompt.value === latest, 'reset again undoes to latest drafts only');
     }
     prompt.value = DEFAULT_SUMMARY_PROMPT;
-    clause.value = DEFAULT_PROMPT;
     reset.click();
-    assert(reset.textContent === 'Reset both prompts' && resetStatus.textContent.includes('already'), 'already-default feedback without undo');
-    assert(pendingValues() === otherValues && password.value === 'synthetic-key' && clearKey.checked === summary, 'all other pending values untouched');
-    assert(JSON.stringify(settings) === beforeSettings, 'saved settings untouched in either mode');
+    assert(reset.textContent === 'Reset prompt' && resetStatus.textContent.includes('already'), 'already-default feedback without undo');
+    assert(pendingValues() === otherValues && password.value === 'synthetic-key' && clearKey.checked === clear, 'all other pending values untouched');
+    assert(JSON.stringify(settings) === beforeSettings, 'saved settings untouched');
   }
-  settings.summaryMode = beforeMode;
   for (const width of [320, 390, 1280]) {
     form.style.width = `${width}px`;
-    for (const control of [prompt, clause, reset, resetStatus]) {
+    for (const control of [prompt, reset, resetStatus]) {
       assert(control.getBoundingClientRect().width <= width && control.scrollWidth <= control.clientWidth, 'reset group fits narrow and wide forms');
     }
     assert(reset.getBoundingClientRect().height >= 44 && getComputedStyle(reset).outlineStyle === 'solid', 'reset touch target and visible keyboard focus');
   }
   form.style.width = '';
-  mode.checked = false;
   clearKey.checked = false;
   assert(!submits && !writes && calls === beforeCalls && JSON.stringify(localStorage) === beforeLocal && JSON.stringify(await cache.exportData()) === beforeCache, 'reset and undo never submit, write settings, credentials or cache, or request');
   form.removeEventListener('submit', watchSubmit);
@@ -194,7 +182,7 @@ try {
   let testRequest;
   globalThis.fetch = async (url, options) => {
     testRequest = { url, key: options.headers.Authorization, body: JSON.parse(options.body) };
-    return Response.json({ choices: [{ finish_reason: 'stop', message: { content: '[]' } }] });
+    return reply(structured(requestData(options).sections));
   };
   try {
     connection.click();
@@ -215,13 +203,12 @@ try {
   settings.gmId = 'other-gm';
   form.remove();
   form = settingsForm();
-  assert(form.querySelector('[name$=".summaryMode"]'), 'GM can choose summary mode with another saved designation');
-  assert(form.querySelector('[data-psh-prompt-reset] button')?.textContent === 'Reset both prompts' && form.querySelector('#clause-prompt').value === settings.prompt, 'reopening discards prompt reset and undo state; non-designated GM can reset');
+  assert(form.querySelector('[data-psh-prompt-reset] button')?.textContent === 'Reset prompt' && form.querySelector('#summary-prompt').value === settings.summaryPrompt, 'reopening discards prompt reset and undo state; non-designated GM can reset');
   password = form.querySelector('input[type=password]');
   assert(!password.value && !form.outerHTML.includes('synthetic-key'), 'saved key never rendered');
   form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
   assert(hasProviderKey(settings.providerUrl), 'blank save preserves existing key');
-  const editedUrl = form.elements.namedItem('pf2e-spell-highlighter.providerUrl');
+  const editedUrl = form.elements.namedItem('pf2e-chat-card-clarity.providerUrl');
   const testButton = form.querySelector('#psh-test-connection');
   assert(!testButton.labels.length && testButton.textContent.trim() === 'Test Connection', 'button named by visible text');
   password.value = 'pending-key';
@@ -233,7 +220,7 @@ try {
   let tested;
   globalThis.fetch = async (url, options) => {
     tested = { url, authorization: options.headers.Authorization };
-    return Response.json({ choices: [{ finish_reason: 'stop', message: { content: '[]' } }] });
+    return reply(structured(requestData(options).sections));
   };
   try {
     testButton.click();
@@ -281,6 +268,13 @@ try {
   onRenderMessage(recentHistory, card(text));
   await pause();
   assert(calls === 0, 'recent timestamp alone does not request');
+  settings.autoRequest = false;
+  const offlineCast = msg('opt-out', text);
+  onCreateMessage(offlineCast);
+  settings.autoRequest = true;
+  onRenderMessage(offlineCast, card(text));
+  await pause();
+  assert(calls === 0, 'enabling auto-request after creation never sends opt-out casts');
   const hidden = msg('hidden', text, { isContentVisible: false });
   onCreateMessage(hidden); onRenderMessage(hidden, card(text));
   const roll = msg('roll', text, { isRoll: true });
@@ -299,7 +293,7 @@ try {
     game.user.isGM = isGM;
     const other = msg(`unauthorized-${gmId}-${isGM}`, text);
     onCreateMessage(other); onRenderMessage(other, card(text));
-    for (const action of [processCompendium, clearCache, () => saveImport({ version: 1, entries: [] })]) {
+    for (const action of [processCompendium, clearCache, () => saveImport({ version: 3, entries: [] })]) {
       let denied = false;
       try { await action(); } catch (error) { denied = /Select this GM/.test(error.message); }
       assert(denied, 'unauthorized cache operations rejected');
@@ -357,7 +351,7 @@ try {
   settings.retryOnce = false;
   assert(forced.failed === 2 && calls === 4 && forced.lastFailure.includes('HTTP 503'), 'force failure counted and never retried');
   const original = await spellContent(more);
-  assert((await cache.get(original.hash, original.text))?.[0] === original.text, 'force failure preserves cache');
+  assert((await cache.get(original.hash, original.sections))?.sections[0].bullets[0] === original.text, 'force failure preserves cache');
   fail = false;
   settings.concurrency = 1;
   const controller = new AbortController();
@@ -388,23 +382,21 @@ try {
   await until(() => calls > before);
   settings.gmId = 'other-gm';
   onDesignationChange();
-  assert(!marked(first) && !marked(second), 'losing designation removes existing highlights');
+  assert(!marked(first) && !marked(second), 'losing designation removes existing summaries');
   releaseRequest();
   await running;
   assert(calls === before + 1 && await cache.count() === count, 'losing designation stops bulk requests and prevents late cache writes');
   globalThis.fetch = liveFetch;
   settings.gmId = 'test-gm';
-  assert(await saveImport({ version: 1, entries: [] }) === 0, 'designated GM can import');
+  assert(await saveImport({ version: 3, entries: [] }) === 0, 'designated GM can import');
   await clearCache();
   assert(await cache.count() === 0, 'designated GM can clear cache');
   // Same item in compendium and live chat, with card-specific enriched controls.
   const raw = 'Only allies can pass. Use @UUID[Compendium.pf2e.Item.Test]{Target}, @Check[reflex|dc:15]{Save}, @Damage[2d6[fire]]{Fire}, @Template[cone|distance:15]{Cone}, [[/r 1d6]]{Roll}, <span class="action-glyph">A</span> and <a href="/rules">Rule</a>.';
   const enriched = 'Only allies can pass. Use <a class="content-link" data-uuid="Compendium.pf2e.Item.Test">Target</a>, <a class="inline-check" data-pf2-check="reflex">Save</a>, <a class="inline-roll" data-damage-roll="fire">Fire</a>, <a data-pf2-effect-area="cone">Cone</a>, <a class="inline-roll" data-roll="1d6">Roll</a>, <span class="action-glyph">A</span> and <a href="/rules">Rule</a>.';
-  const spell = item(raw), summary = await spellContent(spell, true), highlight = await spellContent(spell);
-  assert(summary.hash !== highlight.hash && summary.tokens.length === 7, 'mode-specific identity and all protected tokens');
-  assert((await spellContent(item(raw + ' Heightened: +1 die.'), true)).hash !== summary.hash, 'description changes fingerprint');
-  await cache.put(highlight.hash, highlight.text, ['Only allies can pass.']);
-  settings.summaryMode = true;
+  const spell = item(raw), summary = await spellContent(spell);
+  assert(/^s3:[a-f0-9]{16}$/.test(summary.hash) && summary.tokens.length === 7, 'summary identity and all protected tokens');
+  assert((await spellContent(item(raw + ' Heightened: +1 die.'))).hash !== summary.hash, 'description changes fingerprint');
   onDesignationChange();
   const bullets = ['Only allies can pass.', '> Use: {{0}}, {{1}}, {{2}}, {{3}}.', '> Then: {{4}}, {{5}} and {{6}}.'];
   let output = bullets;
@@ -413,12 +405,12 @@ try {
     const { messages } = JSON.parse(options.body);
     const data = JSON.parse(messages[1].content);
     assert(messages[0].content === effectiveSummaryPrompt(settings.summaryPrompt), 'provider receives current style and fixed guardrails');
-    assert(!JSON.stringify(data).includes('private synthetic note') && !JSON.stringify(data).includes('<a '), 'summary sends no HTML or GM notes');
-    return Response.json({ choices: [{ message: { content: JSON.stringify(output) } }] });
+    assert(Object.keys(data).sort().join(',') === 'context,sections' && !/private synthetic note|<a |Compendium\.pf2e|test-world|test-gm|\/rules/.test(JSON.stringify(data)), 'summary sends only safe source sections and context, no HTML, GM notes or identifiers');
+    return reply(structured(data.sections, output));
   };
   documents.clear(); documents.set('summary', spell);
   const beforeSummary = calls;
-  assert((await processCompendium()).completed === 1 && calls === beforeSummary + 1, 'summary bulk ignores highlight cache');
+  assert((await processCompendium()).completed === 1 && calls === beforeSummary + 1, 'summary bulk processes cache miss');
   assert((await processCompendium()).skipped === 1 && calls === beforeSummary + 1, 'summary bulk cache hit');
   const makeCard = (html = enriched) => {
     const root = card('');
@@ -451,7 +443,7 @@ try {
   toggle.focus();
   assert(document.activeElement === toggle, 'keyboard focusable');
   assert(section.querySelector('.psh-summary').scrollWidth <= section.clientWidth, 'bullets fit compact card');
-  const children = section.querySelector('.psh-summary > li > ul');
+  const children = section.querySelector('.psh-summary > ul > li > ul');
   assert(children?.children.length === 2 && children.querySelector('li > strong').textContent === 'Use:' && children.contains(nodes[0]), 'semantic sibling qualifications retain bold labels and controls');
   assert(section.firstChild === originalNodes[0] && section.childNodes[1] === originalNodes[1], 'stats through divider unchanged');
   assert(!paragraph.isConnected && nodes.every(node => section.querySelector('.psh-summary').contains(node)), 'exact controls moved into summary');
@@ -466,9 +458,9 @@ try {
   const flavor = ' Wisps of silvery mist drift through the moonlit room.'.repeat(18);
   const nativeRaw = 'Use [[/act trip]]; @Check[fortitude,reflex]. @Check[reflex]{Reflex}.' + flavor;
   const nativeHTML = 'Use <span data-pf2-action="trip">Trip<i class="fa-solid fa-comment" data-action="repost" aria-hidden="true"></i></span>; <div data-pf2-checkgroup><a data-pf2-check="fortitude">Fortitude</a><br><a data-pf2-check="reflex">Reflex</a></div>. <a data-pf2-check="reflex"><span class="label">Reflex</span> DC 27</a>.' + flavor;
-  const nativeContent = await spellContent(item(nativeRaw), true);
+  const nativeContent = await spellContent(item(nativeRaw));
   assert(nativeContent.tokens.length === 3 && nativeContent.text === 'Use {{0}}; {{1}}. {{2}}.' + flavor, 'native action and group each have one token');
-  const nativeBullets = ['Arrive: Use {{0}}.', 'Failure: {{1}}.', 'Heightened (+1): {{2}}.', 'When you arrive, use this: yes.', 'This label is much too long to emphasize: plain.'];
+  const nativeBullets = ['Arrive: Use {{0}}.', 'Failure: {{1}}.', 'Heightened (+1): {{2}}.', 'When you arrive, use this: yes.', 'This label is deliberately far too long to emphasize as a short mechanical label: plain.'];
   const nativeRoot = makeCard(nativeHTML), nativeSection = nativeRoot.querySelector('section');
   const nativeNodes = [...nativeSection.childNodes];
   const nativeControls = [...nativeSection.querySelectorAll('[data-pf2-action], [data-pf2-checkgroup], a[data-pf2-check]:not([data-pf2-checkgroup] a)')];
@@ -476,7 +468,7 @@ try {
   const groupChildren = [...nativeControls[1].childNodes];
   let reposts = 0;
   repost.addEventListener('click', () => reposts++);
-  showSummary(nativeSection, nativeContent, nativeBullets);
+  showSummary(nativeSection, nativeContent, structured(nativeContent.sections, nativeBullets));
   const nativeToggle = nativeSection.querySelector('.psh-summary-toggle');
   const nativeList = nativeSection.querySelector('.psh-summary');
   const nativeStyle = document.createElement('style');
@@ -487,7 +479,7 @@ try {
   nativeStyle.remove();
   assert(nativeToggle.previousSibling === nativeNodes[1] && nativeToggle.nextSibling === nativeList, 'toggle follows stats and precedes bullets');
   assert([...nativeList.querySelectorAll('strong')].map(node => node.textContent).join('|') === 'Arrive:|Failure:|Heightened (+1):', 'only short leading plain labels emphasized');
-  assert([...nativeList.children].every((li, i) => li.textContent === nativeBullets[i].replace(/\{\{(\d+)\}\}/g, (_, id) => nativeControls[id].textContent)), 'exact bullet text and token labels preserved');
+  assert([...nativeList.querySelector('ul').children].every((li, i) => li.textContent === nativeBullets[i].replace(/\{\{(\d+)\}\}/g, (_, id) => nativeControls[id].textContent)), 'exact bullet text and token labels preserved');
   assert(nativeControls.every(node => nativeList.contains(node)) && groupChildren.every((node, i) => nativeControls[1].childNodes[i] === node), 'native controls and nested check order preserved');
   repost.click();
   nativeToggle.focus();
@@ -514,9 +506,9 @@ try {
   ]) {
     const invalidSection = makeCard(html).querySelector('section');
     const beforeHTML = invalidSection.innerHTML;
-    const content = await spellContent(item(source), true);
+    const content = await spellContent(item(source));
     let rejected = false;
-    try { showSummary(invalidSection, content, nativeBullets); } catch { rejected = true; }
+    try { showSummary(invalidSection, content, structured(content.sections, nativeBullets)); } catch { rejected = true; }
     assert(rejected && invalidSection.innerHTML === beforeHTML, 'unknown, hidden, missing or reordered native control fails closed');
     invalidSection.closest('article').remove();
   }
@@ -531,7 +523,7 @@ try {
   output = ['Missing token.'];
   onCreateMessage(wrong); onRenderMessage(wrong, wrongRoot);
   await until(() => calls === beforeSummary + 2); await pause();
-  assert(wrongRoot.innerHTML === wrongHTML && await cache.get((await spellContent(wrong.item, true)).hash, 'Only {{0}}.') === null, 'invalid live response not stored or rendered');
+  assert(wrongRoot.innerHTML === wrongHTML && await cache.get((await spellContent(wrong.item)).hash, (await spellContent(wrong.item)).sections) === null, 'invalid live response not stored or rendered');
   const plain = msg('plain-live', 'Only allies can pass for one round.');
   const plainRoot = makeCard('Only allies can pass for one round.');
   output = ['Allies only; 1 round.'];
@@ -539,16 +531,16 @@ try {
   await until(() => plainRoot.querySelector('.psh-summary'));
   assert(calls === beforeSummary + 3, 'untagged live summary miss');
   const exported = await cache.exportData();
-  assert(exported.version === 2 && exported.entries.length === 3 && !JSON.stringify(exported).includes('<'), 'mixed export contains text and token IDs only');
+  assert(exported.version === 3 && exported.entries.length === 2 && !JSON.stringify(exported).includes('<'), 'export contains summaries and token IDs only');
   await clearCache();
-  assert(await cache.count(true) === 0 && await cache.count(false) === 1, 'clear active mode only');
-  assert(await saveImport(exported) === 2 && await cache.count(true) === 2, 'mixed import roundtrip');
-  settings.summaryMode = false; onDesignationChange();
-  assert(section.innerHTML === originalHTML && originalNodes.every((node, i) => section.childNodes[i] === node), 'mode cleanup restores exact original');
+  assert(await cache.count() === 0, 'clear summaries');
+  assert(await saveImport(exported) === 2 && await cache.count() === 2, 'summary import roundtrip');
+  settings.gmId = 'other-gm'; onDesignationChange();
+  assert(section.innerHTML === originalHTML && originalNodes.every((node, i) => section.childNodes[i] === node), 'designation cleanup restores exact original');
   nodes[1].click(); assert(clicks.get(nodes[1]) === 2, 'cleanup preserves roll listener');
+  settings.gmId = 'test-gm'; onDesignationChange();
   onRenderMessage(message, root); await until(() => marked(root));
-  assert(calls === beforeSummary + 3, 'highlight mode still reads original cache');
-  settings.summaryMode = true; onDesignationChange();
+  assert(calls === beforeSummary + 3, 'imported summary reused without request');
   const stale = msg('stale-summary', 'Only one creature can enter.');
   const staleRoot = makeCard('Only one creature can enter.');
   const staleHTML = staleRoot.innerHTML;
@@ -561,59 +553,58 @@ try {
   output = ['One creature only.'];
   onCreateMessage(stale); onRenderMessage(stale, staleRoot);
   await until(() => calls === beforeSummary + 4);
-  settings.summaryMode = false; onDesignationChange();
+  settings.gmId = 'other-gm'; onDesignationChange();
   releaseSummary(); await pause();
-  const staleContent = await spellContent(stale.item, true);
-  assert(staleRoot.innerHTML === staleHTML && await cache.get(staleContent.hash, staleContent.text) === null, 'mode change aborts in-flight summary and leaves original');
+  const staleContent = await spellContent(stale.item);
+  assert(staleRoot.innerHTML === staleHTML && await cache.get(staleContent.hash, staleContent.sections) === null, 'designation change aborts in-flight summary and leaves original');
   // The same compendium item can change prose or markup without changing its ID.
   globalThis.fetch = summaryFetch;
-  settings.summaryMode = true; onDesignationChange();
+  settings.gmId = 'test-gm'; onDesignationChange();
   settings.autoRequest = false;
   documents.set('plain', plain.item);
   const beforeEdit = calls;
-  const originalPlain = await spellContent(plain.item, true);
+  const originalPlain = await spellContent(plain.item);
   plain.item.system.description.value = '<p>Only allies can pass for two rounds.</p>';
   output = ['Allies only; 2 rounds.'];
-  const proseEdit = await spellContent(plain.item, true);
+  const proseEdit = await spellContent(plain.item);
   const editedBulk = await processCompendium();
-  assert(editedBulk.completed === 1 && editedBulk.skipped === 1 && calls === beforeEdit + 1 && proseEdit.hash !== originalPlain.hash && (await cache.get(proseEdit.hash, proseEdit.text))?.[0] === output[0], 'ordinary bulk reprocesses only the changed spell');
+  assert(editedBulk.completed === 1 && editedBulk.skipped === 1 && calls === beforeEdit + 1 && proseEdit.hash !== originalPlain.hash && (await cache.get(proseEdit.hash, proseEdit.sections))?.sections[0].bullets[0] === output[0], 'ordinary bulk reprocesses only the changed spell');
   plain.item.system.description.value = '<p>Only allies can pass for <em>two rounds</em>.</p>';
-  const markupEdit = await spellContent(plain.item, true);
+  const markupEdit = await spellContent(plain.item);
   assert(markupEdit.text === proseEdit.text && markupEdit.hash !== proseEdit.hash, 'markup-only change invalidates summary despite identical normalized text');
   const editedHTML = 'Only allies can pass for <em>two rounds</em>.';
   const offline = msg('edited-offline', '', { item: plain.item });
   const offlineRoot = makeCard(editedHTML), offlineHTML = offlineRoot.innerHTML;
   onCreateMessage(offline); onRenderMessage(offline, offlineRoot);
   await pause();
-  assert(offlineRoot.innerHTML === offlineHTML && calls === beforeEdit + 1 && await cache.get(markupEdit.hash, markupEdit.text) === null, 'changed spell has no stale summary or request with auto-request off');
+  assert(offlineRoot.innerHTML === offlineHTML && calls === beforeEdit + 1 && await cache.get(markupEdit.hash, markupEdit.sections) === null, 'changed spell has no stale summary or request with auto-request off');
   settings.autoRequest = true;
   output = ['Duration: 2 rounds; allies only.'];
   const recast = msg('edited-recast', '', { item: plain.item }), recastRoot = makeCard(editedHTML);
   onCreateMessage(recast); onRenderMessage(recast, recastRoot);
   await until(() => recastRoot.querySelector('.psh-summary'));
-  assert(recastRoot.querySelector('.psh-summary li').textContent === output[0] && calls === beforeEdit + 2 && (await cache.get(markupEdit.hash, markupEdit.text))?.[0] === output[0], 'new cast reprocesses and caches changed spell with auto-request on');
+  assert(recastRoot.querySelector('.psh-summary li').textContent === output[0] && calls === beforeEdit + 2 && (await cache.get(markupEdit.hash, markupEdit.sections))?.sections[0].bullets[0] === output[0], 'new cast reprocesses and caches changed spell with auto-request on');
   const unchanged = msg('edited-unchanged', '', { item: plain.item }), unchangedRoot = makeCard(editedHTML);
   onCreateMessage(unchanged); onRenderMessage(unchanged, unchangedRoot);
   await until(() => unchangedRoot.querySelector('.psh-summary'));
   const unchangedBulk = await processCompendium();
   assert(unchangedRoot.querySelector('.psh-summary li').textContent === output[0] && unchangedBulk.skipped === 2 && unchangedBulk.completed === 0 && calls === beforeEdit + 2, 'unchanged cast and normal bulk reuse cached summaries');
-  // Style variants coexist with old summary and highlight entries.
-  const style = 'Custom style\nUse fragments', oldHash = `s1:${(await spellContent(plain.item)).hash}`;
-  await cache.put(oldHash, markupEdit.text, ['Old style']);
-  const custom = await spellContent(plain.item, true, style);
-  assert(custom.hash !== markupEdit.hash && custom.hash !== oldHash && markupEdit.hash !== oldHash, 'style and upgrade change summary identity');
-  assert((await spellContent(plain.item, true, ' ')).hash === markupEdit.hash && (await spellContent(plain.item, false, style)).hash === oldHash.slice(3), 'blank default and unchanged highlight identity');
+  // Prompt variants coexist without reprocessing cached defaults.
+  const style = 'Custom style\nUse fragments';
+  const custom = await spellContent(plain.item, style);
+  assert(custom.hash !== markupEdit.hash, 'style changes summary identity');
+  assert((await spellContent(plain.item, ' ')).hash === markupEdit.hash, 'blank uses default identity');
   const beforeStyle = calls;
   settings.summaryPrompt = style; onSummaryPromptChange();
   onRenderMessage(plain, unchangedRoot); await pause();
-  assert(calls === beforeStyle && !unchangedRoot.querySelector('.psh-summary') && await cache.get(custom.hash, custom.text) === null, 'saving style and rendering history never requests');
+  assert(calls === beforeStyle && !unchangedRoot.querySelector('.psh-summary') && await cache.get(custom.hash, custom.sections) === null, 'saving style and rendering history never requests');
   documents.clear(); documents.set('plain', plain.item);
   assert((await processCompendium()).completed === 1 && calls === beforeStyle + 1, 'custom style sent in ordinary bulk');
   const customLive = msg('custom-live', 'Only a new target can pass.');
   const customRoot = makeCard('Only a new target can pass.');
   onCreateMessage(customLive); onRenderMessage(customLive, customRoot);
   await until(() => customRoot.querySelector('.psh-summary'));
-  assert(calls === beforeStyle + 2 && await cache.get((await spellContent(customLive.item, true, style)).hash, 'Only a new target can pass.'), 'custom live result uses same style identity');
+  assert(calls === beforeStyle + 2 && await cache.get((await spellContent(customLive.item, style)).hash, (await spellContent(customLive.item, style)).sections), 'custom live result uses same style identity');
   let releaseStyle;
   const styleGate = new Promise(resolve => { releaseStyle = resolve; });
   globalThis.fetch = async (...args) => { const response = await summaryFetch(...args); await styleGate; return response; };
@@ -622,41 +613,43 @@ try {
   onCreateMessage(pending); onRenderMessage(pending, pendingRoot);
   await until(() => calls === beforeStyle + 3);
   settings.summaryPrompt = ''; onSummaryPromptChange(); releaseStyle(); await pause();
-  const pendingContent = await spellContent(pending.item, true, style);
-  assert(!pendingRoot.querySelector('.psh-summary') && await cache.get(pendingContent.hash, pendingContent.text) === null, 'style change aborts stale requests');
+  const pendingContent = await spellContent(pending.item, style);
+  assert(!pendingRoot.querySelector('.psh-summary') && await cache.get(pendingContent.hash, pendingContent.sections) === null, 'style change aborts stale requests');
   globalThis.fetch = summaryFetch;
-  assert((await processCompendium()).skipped === 1 && calls === beforeStyle + 3 && await cache.get(oldHash, markupEdit.text), 'reverting style reuses existing cache and preserves old entries');
+  assert((await processCompendium()).skipped === 1 && calls === beforeStyle + 3 && await cache.get(custom.hash, custom.sections), 'reverting style reuses existing cache and preserves old entries');
   assert(!JSON.stringify(await cache.exportData()).includes(style), 'export omits summary style');
   // Seven synthetic choices, 35 positional controls across movement, arrival and departure.
   const warnings = [];
   globalThis.ui = { notifications: { warn: value => warnings.push(value) } };
   settings.retryOnce = true;
   const choices = Array.from({ length: 7 }, (_, i) => {
-    const n = i * 5, name = `Construct ${i + 1}`, uuid = `Compendium.synthetic.Item.Option${i}`;
-    const prefix = `${name}: Speed ${20 + i * 5} ft. Arrive: `;
+    const name = `Construct ${i + 1}`, uuid = `Compendium.synthetic.Item.Option${i}`;
+    const prefix = `<strong>${name}:</strong> Speed ${20 + i * 5} ft. <strong>Arrive:</strong> `;
     return {
       source: `${prefix}@Template[burst|distance:10]{Area} @Check[reflex]{Reflex} @Damage[1d6[fire]]{Heat}. Depart: @UUID[${uuid}]{Mark} @Check[will]{Will}.`,
       html: `${prefix}<a data-effect-area="" class="effect-area" data-type="burst" data-distance="10"><i inert></i>Area</a> <a data-pf2-check="reflex">Reflex</a> <a data-damage-roll="fire">Heat</a>. Depart: <a data-uuid="${uuid}">Mark</a> <a data-pf2-check="will">Will</a>.`,
-      bullets: [`${name}: Speed ${20 + i * 5} ft.`, `> Arrive: {{${n}}} {{${n + 1}}} {{${n + 2}}}.`, `> Depart: {{${n + 3}}} {{${n + 4}}}.`],
     };
   });
-  const complex = msg('complex', choices.map(c => c.source).join(' '));
+  const choiceMarkup = key => `<p>Choose one option.</p><ul>${choices.map(c => `<li>${c[key]}</li>`).join('')}</ul>`;
+  const complex = msg('complex', '');
+  complex.item.system.description.value = choiceMarkup('source');
   complex.item.name = 'Seven constructs';
-  const complexRoot = makeCard(choices.map(c => c.html).join(' '));
-  const complexContent = await spellContent(complex.item, true);
-  const complexBullets = choices.flatMap(c => c.bullets);
+  const complexRoot = makeCard('');
+  complexRoot.querySelector('p:last-child').outerHTML = choiceMarkup('html');
+  const complexContent = await spellContent(complex.item);
   const controls = [...complexRoot.querySelectorAll('a')];
-  assert(complexContent.tokens.length === 35 && controls.length === 35, '35 synthetic placeholders and controls');
+  assert(complexContent.tokens.length === 35 && controls.length === 35 && complexContent.sections.filter(section => section.kind === 'choice').length === 7, 'seven choices with 35 synthetic placeholders and controls');
   let attempts = 0;
-  const reply = bullets => Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(bullets) } }] });
   const diagnostics = [];
   const originalDebug = console.debug;
   console.debug = (...args) => diagnostics.push(args);
   settings.debugLogging = true;
   globalThis.fetch = async (_url, options) => {
     const body = JSON.parse(options.body);
-    assert(body.max_tokens === 8192 && body.messages[0].content.includes('preserve each named option'), 'larger budget and option guardrail');
-    return reply(++attempts === 1 ? complexBullets.slice(0, -1) : complexBullets);
+    assert(body.max_tokens === 8192, 'larger output budget');
+    const result = structured(requestData(options).sections);
+    if (++attempts === 1) result.sections.at(-1).bullets[0] = result.sections.at(-1).bullets[0].replace(/\{\{34\}\}/, '');
+    return reply(result);
   };
   onCreateMessage(complex); onRenderMessage(complex, complexRoot);
   await until(() => complexRoot.querySelector('.psh-summary'));
@@ -682,7 +675,7 @@ try {
     assert(warnings.length === before + 1 && !root.querySelector('.psh-summary'), 'rerender does not warn again or render invalid output');
   }
   attempts = 0;
-  globalThis.fetch = async () => { attempts++; return reply(['Missing control.']); };
+  globalThis.fetch = async (_url, options) => { attempts++; return reply(structured(requestData(options).sections, ['Missing control.'])); };
   const missing = msg('missing-twice', 'Only @Check[will]{Will}.');
   missing.item.name = 'Missing twice';
   const missingRoot = makeCard('Only <a data-pf2-check="will">Will</a>.');
@@ -690,7 +683,8 @@ try {
   await until(() => warnings.some(w => w.includes('1 missing')));
   assert(attempts === 2 && !missingRoot.querySelector('.psh-summary'), 'invalid retry fails closed with placeholder count');
   const mismatch = msg('mismatch', '', { item: complex.item });
-  const mismatchRoot = makeCard(choices.map(c => c.html).join(' ').replace('data-pf2-check="will"', 'data-pf2-check="fortitude"'));
+  const mismatchRoot = makeCard('');
+  mismatchRoot.querySelector('p:last-child').outerHTML = choiceMarkup('html').replace('data-pf2-check="will"', 'data-pf2-check="fortitude"');
   onCreateMessage(mismatch); onRenderMessage(mismatch, mismatchRoot);
   await until(() => warnings.some(w => w.includes('controls do not match')));
   assert(attempts === 2 && !mismatchRoot.querySelector('.psh-summary'), 'live cached control mismatch warns without retry');
