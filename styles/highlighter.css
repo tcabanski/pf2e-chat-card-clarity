@@ -87,12 +87,14 @@
   margin: 0;
 }
 
-#psh-test-connection:is(:hover,:focus-visible) {
+#psh-test-connection:is(:hover,:focus-visible),
+.psh-setting[data-psh-prompt-reset] button:is(:hover,:focus-visible) {
   color: white;
   background: #903d2b;
 }
 
-.psh-setting :is(input, textarea):focus-visible {
+.psh-setting :is(input, textarea):focus-visible,
+.psh-setting[data-psh-prompt-reset] button:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 2px;
 }
@@ -117,18 +119,20 @@
   font-size: 14px;
 }
 
-.psh-setting:has(textarea[name$=".summaryPrompt"]) {
+.psh-setting[data-psh-prompt-reset],
+.psh-setting:has(textarea:is([name$=".summaryPrompt"], [name$=".prompt"])) {
   flex-flow: column nowrap;
   align-items: stretch;
 }
 
-.psh-setting:has(textarea[name$=".summaryPrompt"]) > :is(label, .form-fields, .hint) {
+.psh-setting[data-psh-prompt-reset] > :is(.form-fields, .hint),
+.psh-setting:has(textarea:is([name$=".summaryPrompt"], [name$=".prompt"])) > :is(label, .form-fields, .hint) {
   width: 100%;
   min-width: 0;
   flex: 0 1 auto;
 }
 
-.psh-setting textarea[name$=".summaryPrompt"] {
+.psh-setting textarea:is([name$=".summaryPrompt"], [name$=".prompt"]) {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
@@ -139,11 +143,18 @@
   overflow-wrap: anywhere;
 }
 
+.psh-setting[data-psh-prompt-reset] button {
+  min-height: 44px;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+}
+
 @media (max-width: 700px) {
   .psh-setting range-picker input[type="number"] {
     font-size: 16px;
   }
-  .psh-setting:has(textarea[name$=".summaryPrompt"]) textarea[name$=".summaryPrompt"] {
+  .psh-setting:has(textarea:is([name$=".summaryPrompt"], [name$=".prompt"])) textarea:is([name$=".summaryPrompt"], [name$=".prompt"]) {
     font-size: 16px;
   }
   .form-group.psh-setting {

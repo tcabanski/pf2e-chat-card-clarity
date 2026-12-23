@@ -11,6 +11,62 @@ function supported() {
 function safely(callback) {
   return (...args) => { try { callback(...args); } catch { /* An unavailable item/card is not a chat error. */ } };
 }
+function renderPromptReset(html, field) {
+  const names = ['summaryPrompt', 'prompt'];
+  const fields = names.map(name => {
+    const prompt = field(name);
+    if (!prompt?.matches('input')) return prompt;
+    const textarea = document.createElement('textarea');
+    for (const { name, value } of prompt.attributes) {
+      if (name !== 'type' && name !== 'value') textarea.setAttribute(name, value);
+    }
+    textarea.rows = name === 'summaryPrompt' ? 6 : 3;
+    // Text inputs strip newlines; recover the saved multiline text.
+    textarea.defaultValue = game.settings.get(ID, name) ?? prompt.defaultValue;
+    textarea.value = textarea.defaultValue;
+    prompt.replaceWith(textarea);
+    return textarea;
+  });
+  const anchor = fields[1]?.closest('.form-group');
+  if (!fields[0] || !anchor || html.querySelector('[data-psh-prompt-reset]')) return;
+  anchor.insertAdjacentHTML('afterend', `
+    <div class="form-group psh-setting" data-psh-prompt-reset>
+      <div class="form-fields"><button class="secondary" type="button" aria-describedby="psh-prompt-reset-status">Reset both prompts</button></div>
+      <p class="hint" id="psh-prompt-reset-status" role="status"></p>
+    </div>`);
+  const group = anchor.nextElementSibling;
+  const button = group.querySelector('button');
+  const status = group.querySelector('[role="status"]');
+  const defaults = [DEFAULT_SUMMARY_PROMPT, DEFAULT_PROMPT];
+  let drafts;
+  const resetLabel = () => {
+    drafts = undefined;
+    if (button.textContent !== 'Reset both prompts') button.textContent = 'Reset both prompts';
+    const hint = 'Restores both module defaults. Save Changes to apply.';
+    if (status.textContent !== hint) status.textContent = hint;
+  };
+  resetLabel();
+  for (const prompt of fields) {
+    prompt.addEventListener('input', resetLabel);
+    prompt.addEventListener('change', resetLabel);
+  }
+  button.addEventListener('click', () => {
+    if (!game.user?.isGM) return;
+    if (drafts) {
+      fields.forEach((prompt, i) => { prompt.value = drafts[i]; });
+      resetLabel();
+      status.textContent = 'Previous drafts restored. Save Changes to apply.';
+    } else if (fields.every((prompt, i) => prompt.value === defaults[i])) {
+      status.textContent = 'Both prompts already match the module defaults. Save Changes to apply.';
+    } else {
+      drafts = fields.map(prompt => prompt.value);
+      fields.forEach((prompt, i) => { prompt.value = defaults[i]; });
+      button.textContent = 'Undo reset';
+      status.textContent = 'Both prompts reset to defaults. Save Changes to apply.';
+    }
+  });
+}
+
 // SettingsConfig renders its native form groups together. Keep both credential
 // controls unnamed, so Foundry's FormDataExtended never receives the key.
 function renderProviderSettings(app, html) {
@@ -21,23 +77,13 @@ function renderProviderSettings(app, html) {
   const url = field('providerUrl'), model = field('model');
   if (!game.user?.isGM) {
     for (const name of ['summaryMode', 'summaryPrompt', 'requestTimeout', 'debugLogging', 'retryOnce']) field(name)?.closest('.form-group')?.remove();
+    html.querySelector('[data-psh-prompt-reset]')?.remove();
     // Keep client settings registered, but omit these fields from player forms.
     url?.closest('.form-group')?.remove();
     model?.closest('.form-group')?.remove();
     return;
   }
-  const prompt = field('summaryPrompt');
-  if (prompt?.matches('input')) {
-    const textarea = document.createElement('textarea');
-    for (const { name, value } of prompt.attributes) {
-      if (name !== 'type' && name !== 'value') textarea.setAttribute(name, value);
-    }
-    textarea.rows = 6;
-    // Text inputs strip newlines from their value; recover the saved multiline text.
-    textarea.defaultValue = game.settings.get(ID, 'summaryPrompt') ?? prompt.defaultValue;
-    textarea.value = textarea.defaultValue;
-    prompt.replaceWith(textarea);
-  }
+  renderPromptReset(html, field);
   const anchor = model?.closest('.form-group');
   const form = model?.closest('form');
   if (!url || !anchor || !form || form.querySelector('[data-psh-credentials]')) return;
@@ -169,6 +215,10 @@ Hooks.once('init', () => {
     name: 'Summary prompt', hint: 'Summary style only; rules safeguards always apply. Blank uses default. Regenerate with Process compendium or the next eligible new cast; saving makes no requests.',
     type: String, default: DEFAULT_SUMMARY_PROMPT, onChange: safely(onSummaryPromptChange)
   });
+  register('prompt', {
+    name: 'Clause selection prompt', hint: 'Highlights only. Require a JSON array of exact clauses or []. After prompt or model changes, Force reprocess to replace cache.',
+    type: String, default: DEFAULT_PROMPT
+  });
   register('autoRequest', {
     name: 'Request AI results for new spells', hint: 'Off by default. The designated GM sends new, uncached spell descriptions to the provider. May cost money.',
     scope: 'world', type: Boolean, default: false
@@ -181,10 +231,6 @@ Hooks.once('init', () => {
   register('requestTimeout', { name: 'Request timeout (seconds)', hint: 'Time limit per provider attempt (5–180 seconds).', type: Number, default: 60, range: { min: 5, max: 180, step: 1 } });
   register('retryOnce', { name: 'Retry new spell requests once', hint: 'Retry transient failures or invalid output on live spells only. May incur extra AI charges.', type: Boolean, default: true });
   register('debugLogging', { name: 'Debug logging', hint: 'Log safe request category, status, attempt and elapsed time to the browser console. No spell text or credentials.', type: Boolean, default: false });
-  register('prompt', {
-    name: 'Clause selection prompt', hint: 'Highlights only. Require a JSON array of exact clauses or []. After prompt or model changes, Force reprocess to replace cache.',
-    type: String, default: DEFAULT_PROMPT
-  });
   register('color', { name: 'Marker color', hint: 'Highlights only. Hex color, such as #ffeb00.', type: String, default: '#ffeb00', onChange: safely(refreshMarkerStyles) });
   register('opacity', {
     name: 'Marker opacity', hint: 'Highlights only. Keep spell text readable.', type: Number, default: 0.3,

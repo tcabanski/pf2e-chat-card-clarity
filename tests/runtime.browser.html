@@ -4,7 +4,7 @@
 <link rel="stylesheet" href="../styles/highlighter.css">
 <pre id="result">RUNNING</pre>
 <script type="module">
-import { cache, startLiveClock, onCreateMessage, onRenderMessage, processCompendium, hasProviderKey, clearCache, saveImport, onDesignationChange, onSummaryPromptChange } from '../scripts/runtime.js';
+import { DEFAULT_PROMPT, cache, startLiveClock, onCreateMessage, onRenderMessage, processCompendium, hasProviderKey, clearCache, saveImport, onDesignationChange, onSummaryPromptChange } from '../scripts/runtime.js';
 import { spellContent } from '../scripts/content.js';
 import { showSummary, clearSummary, DEFAULT_SUMMARY_PROMPT, effectiveSummaryPrompt } from '../scripts/summary.js';
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
@@ -46,9 +46,13 @@ try {
     data: { fields: { StringField: class {} } }
   };
   Object.assign(game, { release: { generation: 14 }, system: { id: 'pf2e', version: '8.7.2' } });
-  Object.assign(game.settings, { register() {}, registerMenu() {} });
+  const registered = new Map();
+  let writes = 0;
+  Object.assign(game.settings, { register(_, key, options) { registered.set(key, options); }, registerMenu() {}, set() { writes++; } });
   await import('../scripts/main.js');
   hooks.get('init')();
+  const order = [...registered.keys()];
+  assert(order[order.indexOf('summaryPrompt') + 1] === 'prompt', 'prompts registered together');
   const { CacheMenu } = await import('../scripts/menu.js');
   const menu = new CacheMenu();
   menu.element = document.createElement('section');
@@ -70,6 +74,8 @@ try {
       form.insertAdjacentHTML('beforeend', `<div class="form-group"><label for="${name}">${name}</label><div class="form-fields"><input id="${name}" name="pf2e-spell-highlighter.${name}" type="${type}" min="5" max="180" value="60"></div></div>`);
     }
     form.querySelector('#summary-prompt').defaultValue = settings.summaryPrompt ?? DEFAULT_SUMMARY_PROMPT;
+    form.querySelector('#summary-prompt').closest('.form-group').insertAdjacentHTML('afterend', '<div class="form-group"><label for="clause-prompt">Clause selection prompt</label><div class="form-fields"><input id="clause-prompt" name="pf2e-spell-highlighter.prompt"></div></div>');
+    form.querySelector('#clause-prompt').defaultValue = settings.prompt;
     form.elements.namedItem('pf2e-spell-highlighter.gmId').value = settings.gmId;
     document.body.append(form);
     hooks.get('renderSettingsConfig')({}, form);
@@ -78,7 +84,8 @@ try {
   settings.gmId = '';
   game.user.isGM = false;
   let form = settingsForm();
-  assert(!form.querySelector('input[type=password], #psh-clear-key, #psh-test-connection, [name$=".providerUrl"], [name$=".model"], [name$=".summaryMode"], [name$=".summaryPrompt"], [name$=".requestTimeout"], [name$=".retryOnce"], [name$=".debugLogging"]'), 'player has no provider or summary controls');
+  assert(!form.querySelector('input[type=password], #psh-clear-key, #psh-test-connection, [name$=".providerUrl"], [name$=".model"], [name$=".summaryMode"], [name$=".summaryPrompt"], [name$=".requestTimeout"], [name$=".retryOnce"], [name$=".debugLogging"], [data-psh-prompt-reset]'), 'player has no provider, summary or prompt reset controls');
+  assert(form.querySelector('#clause-prompt') instanceof HTMLInputElement, 'existing player clause field unchanged');
   form.remove();
   game.user.isGM = true;
   form = settingsForm();
@@ -119,6 +126,69 @@ try {
     designation.dispatchEvent(new Event('change', { bubbles: true }));
     assert(!password.disabled && !clearKey.disabled && !connection.disabled && password.value === 'synthetic-key', 'designation does not gate or reset provider controls');
   };
+  const clause = form.querySelector('#clause-prompt');
+  const reset = form.querySelector('[data-psh-prompt-reset] button');
+  const resetGroup = reset.closest('.form-group');
+  const resetStatus = resetGroup.querySelector('[role="status"]');
+  assert(clause instanceof HTMLTextAreaElement && clause.labels.length === 1 && reset.type === 'button' && !reset.name && reset.classList.contains('secondary'), 'native secondary reset and labeled multiline clause field');
+  assert(prompt.closest('.form-group').nextElementSibling === clause.closest('.form-group') && clause.closest('.form-group').nextElementSibling === resetGroup, 'reset directly follows both prompts');
+  let submits = 0;
+  const watchSubmit = event => { submits++; event.preventDefault(); };
+  form.addEventListener('submit', watchSubmit);
+  const beforeCache = JSON.stringify(await cache.exportData());
+  const beforeMode = settings.summaryMode;
+  const beforeCalls = calls;
+  const pendingValues = () => JSON.stringify([...new FormData(form)].filter(([name]) => ![prompt.name, clause.name].includes(name)));
+  const beforeLocal = JSON.stringify(localStorage);
+  const mode = form.querySelector('[name$=".summaryMode"]');
+  for (const summary of [false, true]) {
+    settings.summaryMode = summary;
+    const beforeSettings = JSON.stringify(settings);
+    mode.checked = summary;
+    clearKey.checked = summary;
+    const otherValues = pendingValues();
+    const drafts = ['  Custom style\n\nUse fragments  ', 'Clause draft\nKeep exact spacing.\n'];
+    [prompt.value, clause.value] = drafts;
+    reset.focus();
+    reset.click();
+    assert(prompt.value === DEFAULT_SUMMARY_PROMPT && clause.value === DEFAULT_PROMPT && reset.textContent === 'Undo reset', 'both exact defaults in either mode');
+    const resetData = new FormData(form);
+    assert(resetData.get(prompt.name) === DEFAULT_SUMMARY_PROMPT && resetData.get(clause.name) === DEFAULT_PROMPT, 'native save would submit both exact defaults');
+    assert(resetStatus.textContent.includes('Save Changes') && document.activeElement === reset, 'inline feedback and focus after reset');
+    hooks.get('renderSettingsConfig')({}, form);
+    assert(form.querySelectorAll('[data-psh-prompt-reset]').length === 1 && form.querySelector('[data-psh-prompt-reset] button') === reset, 'same render keeps reset and undo');
+    reset.click();
+    assert(prompt.value === drafts[0] && clause.value === drafts[1] && reset.textContent === 'Reset both prompts' && document.activeElement === reset, 'undo restores exact multiline drafts and focus');
+    for (const edited of [prompt, clause]) {
+      reset.click();
+      edited.value = 'New draft\nWith edit';
+      edited.dispatchEvent(new Event('input', { bubbles: true }));
+      assert(reset.textContent === 'Reset both prompts', 'editing either prompt invalidates undo');
+      const latest = [prompt.value, clause.value];
+      reset.click();
+      reset.click();
+      assert(prompt.value === latest[0] && clause.value === latest[1], 'reset again undoes to latest drafts only');
+    }
+    prompt.value = DEFAULT_SUMMARY_PROMPT;
+    clause.value = DEFAULT_PROMPT;
+    reset.click();
+    assert(reset.textContent === 'Reset both prompts' && resetStatus.textContent.includes('already'), 'already-default feedback without undo');
+    assert(pendingValues() === otherValues && password.value === 'synthetic-key' && clearKey.checked === summary, 'all other pending values untouched');
+    assert(JSON.stringify(settings) === beforeSettings, 'saved settings untouched in either mode');
+  }
+  settings.summaryMode = beforeMode;
+  for (const width of [320, 390, 1280]) {
+    form.style.width = `${width}px`;
+    for (const control of [prompt, clause, reset, resetStatus]) {
+      assert(control.getBoundingClientRect().width <= width && control.scrollWidth <= control.clientWidth, 'reset group fits narrow and wide forms');
+    }
+    assert(reset.getBoundingClientRect().height >= 44 && getComputedStyle(reset).outlineStyle === 'solid', 'reset touch target and visible keyboard focus');
+  }
+  form.style.width = '';
+  mode.checked = false;
+  clearKey.checked = false;
+  assert(!submits && !writes && calls === beforeCalls && JSON.stringify(localStorage) === beforeLocal && JSON.stringify(await cache.exportData()) === beforeCache, 'reset and undo never submit, write settings, credentials or cache, or request');
+  form.removeEventListener('submit', watchSubmit);
   selectGM('other-gm');
   const liveFetch = globalThis.fetch;
   let testRequest;
@@ -146,6 +216,7 @@ try {
   form.remove();
   form = settingsForm();
   assert(form.querySelector('[name$=".summaryMode"]'), 'GM can choose summary mode with another saved designation');
+  assert(form.querySelector('[data-psh-prompt-reset] button')?.textContent === 'Reset both prompts' && form.querySelector('#clause-prompt').value === settings.prompt, 'reopening discards prompt reset and undo state; non-designated GM can reset');
   password = form.querySelector('input[type=password]');
   assert(!password.value && !form.outerHTML.includes('synthetic-key'), 'saved key never rendered');
   form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));

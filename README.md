@@ -1,4 +1,4 @@
-# PF2e Spell Highlighter — v0.2.2
+# PF2e Spell Highlighter — v0.2.3
 
 Public test release for Foundry VTT **v14** with Pathfinder Second Edition **8.x** (integration based on PF2e 8.7.2). Marks easily missed adjudication clauses or summarizes spell descriptions in one GM's chat. No changes to spell or chat documents, and no changes on other clients.
 
@@ -10,7 +10,7 @@ In Foundry's Setup → Add-on Modules → Install Module, paste the manifest URL
 https://raw.githubusercontent.com/tcabanski/pf2e-spell-highlighter/main/module.json
 ```
 
-For this specific test release, once published, use the [v0.2.2 manifest asset](https://github.com/tcabanski/pf2e-spell-highlighter/releases/download/v0.2.2/module.json) ([module.zip](https://github.com/tcabanski/pf2e-spell-highlighter/releases/download/v0.2.2/module.zip)). Enable the module in a PF2e world. Requires no dependencies.
+For this specific test release, once published, use the [v0.2.3 manifest asset](https://github.com/tcabanski/pf2e-spell-highlighter/releases/download/v0.2.3/module.json) ([module.zip](https://github.com/tcabanski/pf2e-spell-highlighter/releases/download/v0.2.3/module.zip)). Enable the module in a PF2e world. Requires no dependencies.
 
 ## Use
 
@@ -19,6 +19,7 @@ For this specific test release, once published, use the [v0.2.2 manifest asset](
 3. As the saved designated GM, open **Spell Cache**. For offline use, import a trusted cache JSON. For the active mode, **Process compendium** requests only missing descriptions from `pf2e.spells-srd`. Read and confirm the cost/privacy notice. Cancel anytime and rerun to resume; successful results, including `[]`, are skipped. Failed entries remain eligible. Authentication or permission errors (401/403) stop a bulk run; check the API key in module settings and model access before resuming. **Force reprocess** deliberately requests all unique descriptions, replacing an old result only on success. Use it after changing model or the Highlights prompt, or to refresh older summaries with the updated fixed prompt. If interrupted, rerun Force reprocess in the same page session with the same endpoint, model and prompt to resume; after reload it starts over. A normal run only fills missing results.
 4. If desired, turn on the world setting **Request AI results for new spells**. It defaults off. Only cache misses on newly created, visible spell cards during this browser session are eligible; history, rerenders and edits do not initiate new requests. Cached highlights or summaries show without requests. Adjust marker color (six-digit hex) and opacity to suit your theme; both apply only to Highlights.
 5. To use summaries, any GM can enable the client setting **Summarize spell cards** (off by default), even before selecting the designated GM. Save changes before opening **Spell Cache**; only the designated GM can process or import the summary cache and display results. Any GM can edit the multiline **Summary prompt** for quick-reference style; leave it blank to use the default. Fixed rules and output safeguards always apply, and the setting has no effect on highlights or Test Connection. Cards show terse mechanical bullets with short emphasized labels and optional one-level nested qualifications, instead of highlights, when a validated summary matches the enriched description. Use **Show original** / **Show summary** above the narrative to switch instantly on each card with no AI requests. Verify the rules with **Show original**. Original enriched links, rolls, action controls (including nested repost icons), and grouped checks are moved intact, not recreated. Generated spell stats and other native card elements remain unchanged. Changing mode or designation restores existing cards; rerender or reopen chat to apply the selected mode.
+   To restore the built-in **Summary prompt** and **Clause selection prompt**, any GM can click **Reset both prompts** directly below them, in either mode and even before designation. **Undo reset** restores both unsaved drafts until either prompt is edited. Use **Save Changes** to apply, or close settings to discard. Reset and undo do not change other fields, credentials or cache, or make AI requests.
 6. Export cache JSON before clearing, switching browsers or changing Foundry origin. Import merges missing entries, leaving existing entries intact. **Clear summaries** or **Clear highlights** removes only the active mode from the browser/origin cache after confirmation; exports and imports include both modes. Reopen/rerender cards to see changed cache results.
 
 ## Privacy, cost and limitations
@@ -37,7 +38,7 @@ Use Node.js 22+ and Python 3.10+; no `npm install` needed.
 
 ```sh
 npm test
-python3 tools/build.py --version 0.2.2
+python3 tools/build.py --version 0.2.3
 ```
 
 Build runs syntax checks and Node stdlib tests, validates manifest/version and writes deterministic `dist/module.zip` (manifest at ZIP root, explicit runtime allowlist) plus identical `dist/module.json`. `dist/` is ignored. Tests use original synthetic descriptions and mock provider calls; no Foundry world or real model is required. If Chromium is already installed, `node tests/browser-check.mjs` additionally checks real DOM and IndexedDB in a disposable browser profile (set `CHROMIUM` to the executable if needed).
@@ -47,9 +48,9 @@ Build runs syntax checks and Node stdlib tests, validates manifest/version and w
 Only when publication is authorized, authenticate `gh` separately. Always increment the numeric version beyond every existing GitHub version tag (including prereleases). Update `module.json` and `package.json` versions and the manifest's tagged download URL together. The release script checks all remote tag pages before creating a tag. Test/build, commit the reviewed source on a release staging branch, then push that commit to GitHub **without advancing `main`**. From the clean staging checkout:
 
 ```sh
-bash tools/release.sh --publish 0.2.2
+bash tools/release.sh --publish 0.2.3
 ```
 
-The script rebuilds, creates tag `v0.2.2` at the exact checkout commit and publishes a GitHub **prerelease** with both `module.zip` and `module.json` assets in `tcabanski/pf2e-spell-highlighter`. Verify both downloads and that their manifests match the source. Only then advance `main` to that tested commit so the stable manifest URL never points at a missing ZIP. If publication fails, leave `main` unchanged and inspect the draft/release rather than overwriting a published version. No Actions or deployment service is required.
+The script rebuilds, creates tag `v0.2.3` at the exact checkout commit and publishes a GitHub **prerelease** with both `module.zip` and `module.json` assets in `tcabanski/pf2e-spell-highlighter`. Verify both downloads and that their manifests match the source. Only then advance `main` to that tested commit so the stable manifest URL never points at a missing ZIP. If publication fails, leave `main` unchanged and inspect the draft/release rather than overwriting a published version. No Actions or deployment service is required.
 
 Integration references: [Foundry v14 renderChatMessageHTML](https://foundryvtt.com/api/v14/functions/hookEvents.renderChatMessageHTML.html), [createDocument](https://foundryvtt.com/api/v14/functions/hookEvents.createDocument.html), [ApplicationV2](https://foundryvtt.com/api/v14/classes/foundry.applications.api.ApplicationV2.html), [PF2e 8.7.2 spell card](https://github.com/foundryvtt/pf2e/blob/pf2e-8.7.2/static/templates/chat/spell-card.hbs), [ChatMessagePF2e](https://github.com/foundryvtt/pf2e/blob/pf2e-8.7.2/src/module/chat-message/document.ts).

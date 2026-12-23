@@ -2,7 +2,7 @@
   "id": "pf2e-spell-highlighter",
   "title": "PF2e Spell Highlighter",
   "description": "Highlight or summarize spell rules in the designated GM's chat.",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "compatibility": { "minimum": "14", "verified": "14", "maximum": "14" },
   "relationships": {
     "systems": [{ "id": "pf2e", "type": "system", "compatibility": { "minimum": "8.0.0", "maximum": "8.999.999", "verified": "8.7.2" } }]
@@ -11,5 +11,5 @@
   "styles": ["styles/highlighter.css"],
   "url": "https://github.com/tcabanski/pf2e-spell-highlighter",
   "manifest": "https://raw.githubusercontent.com/tcabanski/pf2e-spell-highlighter/main/module.json",
-  "download": "https://github.com/tcabanski/pf2e-spell-highlighter/releases/download/v0.2.2/module.zip"
+  "download": "https://github.com/tcabanski/pf2e-spell-highlighter/releases/download/v0.2.3/module.zip"
 }
