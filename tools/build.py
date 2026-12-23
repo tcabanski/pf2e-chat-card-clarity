@@ -12,6 +12,7 @@ FILES = (
     'module.json',
     'scripts/main.js',
     'scripts/runtime.js',
+    'scripts/sharing.js',
     'scripts/content.js',
     'scripts/summary.js',
     'scripts/storage.js',

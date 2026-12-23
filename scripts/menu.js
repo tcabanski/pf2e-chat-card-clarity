@@ -57,7 +57,7 @@ export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
     };
     if (!allowed) update("count", "—");
     for (const [area, status] of Object.entries(this.#status)) {
-      update(`${area}-status`, allowed ? status : "Only the designated GM can manage this cache. Reopen this menu after changing designation.");
+      update(`${area}-status`, allowed ? status : "Only the processing GM can manage this cache. Check the processing status in Module Settings, then reopen this menu.");
     }
     for (const name of ["total", "pending", "skipped", "failed", "completed"]) {
       update(name, allowed ? (this.#progress[name] ?? "—") : "—");

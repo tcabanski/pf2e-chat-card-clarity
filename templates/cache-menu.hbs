@@ -26,14 +26,13 @@
         <button type="button" data-action="export" data-idle>Export JSON</button>
         <button type="button" data-action="clear" data-idle>Clear cache</button>
       </div>
-      <label class="psh-field">
-        Import cache JSON
-        <input type="file" data-file data-idle accept=".json,application/json">
-      </label>
+      <label class="psh-field" for="psh-cache-file">Import cache JSON</label>
+      <input id="psh-cache-file" type="file" data-file data-idle accept=".json,application/json" aria-describedby="psh-cache-file-hint">
+      <p id="psh-cache-file-hint">Choose a cache JSON file up to 20 MiB.</p>
       <button type="button" data-action="import" data-idle>Import JSON</button>
       <p class="psh-status" data-value="files-status" role="status" aria-atomic="true"></p>
     </section>
   {{else}}
-    <p>Choose your GM user in Module Settings → Designated GM, save, then reopen this menu to manage the cache.</p>
+    <p>Only the processing GM can manage the cache. Check the processing status in Module Settings. To opt in, check Process spells in this browser, configure the provider URL and model, select Save Changes, then reopen this menu.</p>
   {{/if}}
 </section>

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ID, RequestQueue, isNewMessage, isDesignatedGM, saveProviderKey, hasProviderKey, testProviderConnection, processCompendium, clearCache, saveImport, summaryPrompt, summaryPromptOverride } from '../scripts/runtime.js';
+import { ID, RequestQueue, isNewMessage, isDesignatedGM, processingGM, initSharing, startSharing, refreshSharing, saveProviderKey, hasProviderKey, testProviderConnection, processCompendium, clearCache, saveImport, summaryPrompt, summaryPromptOverride } from '../scripts/runtime.js';
 
 function deferred() {
   let resolve;
@@ -67,14 +67,12 @@ test('browser key persists for exact endpoint, world and GM independent of desig
     getItem: key => rows.get(key) ?? null, setItem: (key, value) => rows.set(key, value), removeItem: key => rows.delete(key)
   } });
   t.after(() => descriptor ? Object.defineProperty(globalThis, 'localStorage', descriptor) : delete globalThis.localStorage);
-  let gmId = '';
-  globalThis.game = { world: { id: 'world-a' }, user: { id: 'gm-a', isGM: true }, settings: { get: () => gmId } };
+  globalThis.game = { world: { id: 'world-a' }, user: { id: 'gm-a', isGM: true }, settings: { get: () => false } };
   t.after(() => { delete globalThis.game; });
   assert.equal(isDesignatedGM(), false);
   assert.equal(hasProviderKey(url), false);
   saveProviderKey(url, 'synthetic-key');
   assert.equal(hasProviderKey(url), true);
-  gmId = game.user.id;
   assert.equal(rows.size, 1);
   assert.equal(ID, 'pf2e-chat-card-clarity');
   assert.ok([...rows.keys()][0].startsWith(`${ID}.apiKey.`));
@@ -87,7 +85,7 @@ test('browser key persists for exact endpoint, world and GM independent of desig
   game.world.id = 'world-b';
   assert.equal(hasProviderKey(url), false);
   game.world.id = 'world-a';
-  game.user.id = gmId = 'gm-b';
+  game.user.id = 'gm-b';
   assert.equal(hasProviderKey(url), false);
   saveProviderKey(other, 'synthetic-other-gm');
   game.user.id = 'gm-a';
@@ -98,7 +96,6 @@ test('browser key persists for exact endpoint, world and GM independent of desig
   game.user.id = 'gm-a';
   assert.equal(hasProviderKey(url), true);
   assert.equal(hasProviderKey(other), false);
-  gmId = 'gm-a';
   game.user.isGM = false;
   assert.equal(hasProviderKey(url), false);
   assert.throws(() => saveProviderKey(url, '', true), /Only GMs/);
@@ -126,8 +123,24 @@ test('test connection uses current values, never sends a saved key to a differen
     getItem: key => rows.get(key) ?? null, setItem: (key, value) => rows.set(key, value), removeItem: key => rows.delete(key)
   } });
   t.after(() => descriptor ? Object.defineProperty(globalThis, 'localStorage', descriptor) : delete globalThis.localStorage);
-  let gmId = '';
-  globalThis.game = { world: { id: 'world' }, user: { id: 'gm', isGM: true }, settings: { get: (_, key) => key === 'debugLogging' ? true : gmId } };
+  const settings = { processHere: false, debugLogging: true, providerUrl: url, model: 'synthetic', reasoningEffort: '' };
+  globalThis.game = { world: { id: 'world' }, user: { id: 'gm', isGM: true, active: true }, settings: { get: (_, key) => settings[key] }, socket: { on() {}, emit() {} } };
+  game.users = Object.assign([game.user], {
+    get(id) { return this.find(user => user.id === id); },
+    getDesignatedUser(predicate) { return this.filter(predicate).find(user => user.active && user.isGM); }
+  });
+  const nav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: { request: async (name, options, callback) => callback({ name }) } } });
+  t.after(() => nav ? Object.defineProperty(globalThis, 'navigator', nav) : delete globalThis.navigator);
+  globalThis.Hooks = { on() {}, once() {} };
+  t.after(() => { delete globalThis.Hooks; });
+  initSharing();
+  startSharing();
+  const elect = async expected => {
+    refreshSharing();
+    for (let i = 0; i < 100 && isDesignatedGM() !== expected; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(isDesignatedGM(), expected);
+  };
   const debug = t.mock.method(console, 'debug', () => {});
   t.after(() => { delete globalThis.game; });
   const calls = [];
@@ -139,7 +152,8 @@ test('test connection uses current values, never sends a saved key to a differen
   saveProviderKey(url, 'synthetic-key');
   const original = [...rows];
   await testProviderConnection(url, 'unsaved-model', '');
-  gmId = 'other-gm';
+  settings.processHere = false;
+  await elect(false);
   await testProviderConnection(other, 'local-model', '');
   await testProviderConnection(other, 'local-model', 'synthetic-new', false, 60, 'high');
   await testProviderConnection(url, 'unsaved-model', '', true);
@@ -157,24 +171,37 @@ test('test connection uses current values, never sends a saved key to a differen
   assert.equal(calls.length, 5);
   assert.equal(timeout.mock.calls[0].arguments[0], 180000);
   assert.equal(debug.mock.calls.length, 0, 'non-designated GM connection tests do not log');
-  gmId = 'gm';
+  settings.processHere = true;
+  await elect(true);
+  assert.equal(processingGM(), game.user);
   status = 400;
   await assert.rejects(testProviderConnection(url, 'model', '', false, 60, 'max'), error => error.category === 'effort');
   assert.equal(debug.mock.calls.length, 1);
   assert.equal(debug.mock.calls[0].arguments[1].category, 'effort');
   assert.doesNotMatch(JSON.stringify(debug.mock.calls[0].arguments), /synthetic-key|private detail|example.invalid/);
-  for (const designation of ['', 'other-gm']) {
-    gmId = designation;
-    await assert.rejects(processCompendium(), /Select this GM/);
-    await assert.rejects(clearCache(), /Select this GM/);
-    await assert.rejects(saveImport({ version: 3, entries: [] }), /Select this GM/);
+  for (const [processHere, model] of [[false, 'synthetic'], [true, '']]) {
+    Object.assign(settings, { processHere, model });
+    await elect(false);
+    await assert.rejects(processCompendium(), /elected processing GM/);
+    await assert.rejects(clearCache(), /elected processing GM/);
+    await assert.rejects(saveImport({ version: 3, entries: [] }), /elected processing GM/);
   }
-  gmId = 'gm';
+  Object.assign(settings, { processHere: true, model: 'synthetic' });
+  await elect(true);
   game.user.isGM = false;
+  await elect(false);
+  const reads = t.mock.method(localStorage, 'getItem', () => assert.fail('player read a provider key'));
+  const getSetting = game.settings.get;
+  game.settings.get = (_, name) => {
+    assert(['visibility', 'showSummaries', 'processHere'].includes(name), `player read processor setting ${name}`);
+    return getSetting(_, name);
+  };
+  assert.equal(hasProviderKey(url), false);
   await assert.rejects(testProviderConnection(url, 'model', 'synthetic-new'), /Only GMs/);
-  await assert.rejects(processCompendium(), /Select this GM/);
-  await assert.rejects(clearCache(), /Select this GM/);
-  await assert.rejects(saveImport({ version: 3, entries: [] }), /Select this GM/);
+  assert.equal(reads.mock.calls.length, 0);
+  await assert.rejects(processCompendium(), /elected processing GM/);
+  await assert.rejects(clearCache(), /elected processing GM/);
+  await assert.rejects(saveImport({ version: 3, entries: [] }), /elected processing GM/);
   assert.equal(calls.length, 6);
   assert.equal(debug.mock.calls.length, 1, 'unauthorized actions do not log');
 });
@@ -197,16 +224,23 @@ test('Foundry settings and hooks register only on supported version, with opt-in
     assert.equal(settings.size, 0);
     game.system.version = '8.7.2';
     once.get('init')();
-    assert.equal(settings.get('gmId').scope, 'world');
-    assert.equal(settings.get('gmId').default, '');
-    const { choices } = settings.get('gmId').type.options;
-    assert.deepEqual(choices(), { '': 'Disabled' });
-    game.users = [{ id: 'gm', name: 'GM', isGM: true }, { id: 'player', name: 'Player', isGM: false }];
-    assert.deepEqual(choices(), { '': 'Disabled', gm: 'GM' });
-    game.users.push({ id: 'gm2', name: 'Second GM', isGM: true });
-    assert.deepEqual(choices(), { '': 'Disabled', gm: 'GM', gm2: 'Second GM' });
-    game.user = game.users[0];
-    game.settings.get = () => 'gm';
+    assert.equal(settings.has('gmId'), false);
+    for (const [name, scope, type, value] of [['processHere', 'client', Boolean, false], ['visibility', 'world', String, 'gm'], ['showSummaries', 'user', Boolean, true]]) {
+      const config = settings.get(name);
+      assert.equal(config.scope, scope);
+      assert.equal(config.type, type);
+      assert.equal(config.default, value);
+      assert.equal(typeof config.onChange, 'function');
+    }
+    assert.deepEqual(Object.keys(settings.get('visibility').choices), ['gm', 'all']);
+    game.user = { id: 'gm', name: 'GM', isGM: true, active: true };
+    game.users = Object.assign([game.user], {
+      get(id) { return this.find(user => user.id === id); },
+      getDesignatedUser(predicate) { return this.filter(predicate).find(user => user.active && user.isGM); }
+    });
+    game.world = { id: 'world' };
+    game.socket = { on() {}, emit() {} };
+    game.settings.get = (_, name) => settings.get(name)?.default;
     assert.equal(on.has('renderSettingsConfig'), true);
     for (const name of ['summaryMode', 'prompt', 'color', 'opacity']) assert.equal(settings.has(name), false);
     assert.equal(settings.get('summaryPrompt').scope, 'client');

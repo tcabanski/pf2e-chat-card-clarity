@@ -40,11 +40,11 @@ browser.stdio[4].on('data', chunk => {
 });
 try {
   await spawned;
-  for (const fixture of ['content.browser.html', 'runtime.browser.html']) {
+  for (const fixture of ['content.browser.html', 'sharing.browser.html', 'runtime.browser.html']) {
     const { targetId } = await command('Target.createTarget', { url: pathToFileURL(resolve('tests', fixture)).href });
     const { sessionId } = await command('Target.attachToTarget', { targetId, flatten: true });
     let result;
-    for (let attempt = 0; attempt < 100; attempt++) {
+    for (let attempt = 0; attempt < 240; attempt++) {
       const evaluated = await command('Runtime.evaluate', { expression: 'document.querySelector("#result")?.textContent', returnByValue: true }, sessionId);
       result = evaluated.result.value;
       if (result && result !== 'RUNNING') break;

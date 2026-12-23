@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Spell sharing browser tests</title>
+<pre id="result">RUNNING</pre>
+<script type="module">
+import { createSharing } from '../scripts/sharing.js';
+const result = document.getElementById('result');
+const assert = (condition, message) => { if (!condition) throw new Error(message); };
+const summary = { sections: [{ id: 0, bullets: ['Move 10 feet.'] }] };
+const hash = 's3:0123456789abcdef';
+const spell = () => ({ id: 'cast', visible: true, isContentVisible: true, isRoll: false, blind: false,
+  whisper: [], content: '<p>Move 10 feet.</p>', flavor: '', item: { type: 'spell', system: { description: { value: '<p>Move 10 feet.</p>' } } } });
+const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+const publicDescription = '<p>Move 10 feet &amp; then <a class="content-link" data-uuid="Compendium.pf2e.spells.Item.example" title="A &quot;link&quot;"><i class="fas fa-book" aria-hidden="true"></i>Stride</a>.</p>';
+const controls = '<div class="card-buttons"><button data-action="spellSave" data-owner-title="Owner &quot;only&quot;" data-visibility="owner" style="display:none" role="button"><i aria-hidden="true" class="fas fa-dice"></i>Save</button></div>';
+const card = (description = publicDescription, attrs = '', sectionAttrs = '') => `<div class="pf2e chat-card item-card" data-cast-rank="2" ${attrs}><section class="card-content" ${sectionAttrs}>${description}</section>${controls}</div>`;
+const rawDescription = value => ({ item: { type: 'spell', system: { description: { value } } } });
+const restrictedMarkup = [
+  '<section class="secret-homebrew">Secret rules</section>', '<section class="owner">Owner rules</section>',
+  '<p class="gm-only">GM rules</p>', '<p hidden>Hidden rules</p>', '<p data-visibility="owner">Owner rules</p>',
+  '<p data-gm="true">GM rules</p>', '<p style="visibility:hidden">Hidden rules</p>', '<p aria-hidden="true">Hidden rules</p>',
+  '<p class="redacted">Redacted rules</p>', '<p class="invisible">Invisible rules</p>', '<p class="private">Private rules</p>',
+  '<p data-owner-title="Private">Owner rules</p>', '<p class="concealed">Rules</p>', '<p class="masked">Rules</p>',
+  '<p class="not-for-players">Rules</p>', '<p inert>Rules</p>',
+  ...['inert', 'aria-hidden="true"'].flatMap(attr => [
+    `<a><i ${attr}>Hidden rules</i></a>`, `<a><i ${attr}> </i></a>`, `<a><i ${attr}><b></b></i></a>`,
+    `<a><i ${attr} hidden></i></a>`, `<a><i ${attr} class="concealed"></i></a>`,
+    `<a><i ${attr} data-visibility="owner"></i></a>`, `<a><i ${attr} style="display:none"></i></a>`,
+    `<a><i ${attr} ${attr}></i></a>`, `<a><i ${attr}></a>`
+  ]),
+  '<a><i aria-hidden="maybe"></i></a>', '<a><i inert="false"></i></a>'
+];
+
+try {
+  // Separate synthetic GM and player documents, connected by authenticated queries.
+  const users = [{ id: 'gm', active: true, isGM: true }, { id: 'p', active: true, isGM: false }];
+  const clients = new Map(), calls = [];
+  for (const user of users) {
+    const handlers = {}, messages = new Map([['cast', spell()]]), painted = [];
+    const view = peer => peer && { ...peer, query: async (name, data, opts) => {
+      assert(opts.timeout === 3000, 'query timeout');
+      calls.push({ from: user.id, to: peer.id, op: data.op });
+      return structuredClone(await clients.get(peer.id).handlers[name](structuredClone(data), { user }));
+    } };
+    const collection = {
+      get: id => view(users.find(peer => peer.id === id)),
+      filter: fn => users.map(view).filter(fn),
+      getDesignatedUser: fn => collection.filter(fn)[0]
+    };
+    globalThis.game = { user, users: collection, messages, settings: { get: () => 'all' } };
+    globalThis.CONFIG = { queries: handlers };
+    const sharing = createSharing({ eligible: () => true, changed: () => {},
+      lookup: async id => messages.has(id) ? { sourceHash: hash, summary } : null,
+      receive: async (id, value) => {
+        if (!messages.has(id)) return null;
+        if (value?.sourceHash === hash) painted.push(value);
+        return hash;
+      }
+    });
+    clients.set(user.id, { handlers, messages, painted, sharing });
+    sharing.init();
+    sharing.start();
+  }
+  const gm = clients.get('gm'), p = clients.get('p');
+  await flush();
+  const inertLink = '<p>Move <a class="content-link"><i inert class="fa-solid"></i>here</a>.</p>';
+  const flavor = '<span class="action-glyph">A</span> <i inert class="fa-solid"></i><i aria-hidden="true" class="fa-solid"></i>';
+  const cases = [
+    [{ content: card(), ...rawDescription(publicDescription) }, true],
+    [{ content: `<div>${card()}</div>` }, true],
+    [{ content: card(inertLink), ...rawDescription(inertLink) }, true],
+    [{ content: card(inertLink), ...rawDescription(inertLink), flavor }, true],
+    ...restrictedMarkup.flatMap(html => [[{ content: card(html) }, false], [{ content: card(), ...rawDescription(html) }, false], [{ content: card(), flavor: html }, false]]),
+    ...['hidden', 'aria-hidden="true"', 'data-visibility="owner"', 'data-gm="true"', 'style="display:none"', 'inert'].flatMap(attrs => [
+      [{ content: card(publicDescription, attrs) }, false], [{ content: card(publicDescription, '', attrs) }, false],
+      [{ content: `<div ${attrs}>${card()}</div>` }, false]
+    ]),
+    [{ content: card() + card() }, false],
+    [{ content: card().replace('</section>', '</section><section class="card-content">Other rules</section>') }, false],
+    [{ content: card().replace('class="card-content"', 'class="card-content" class="secret"') }, false],
+    [{ content: card('<p class="s&#101;cret">Hidden</p>') }, false],
+    [{ content: card('<p>Unclosed') }, false],
+    [{ content: card().replace('</section>', '</div></section>') }, false],
+    [{ content: card('<p><a><i aria-hidden="true">Hidden rules</i></a></p>') }, false],
+    [{ content: card() }, true]
+  ];
+  for (const [changes, allowed] of cases) {
+    for (const client of clients.values()) Object.assign(client.messages.get('cast'), spell(), changes);
+    const before = p.painted.length, start = calls.length;
+    gm.sharing.publish('cast', hash, summary);
+    await flush();
+    const label = JSON.stringify(changes);
+    assert(p.painted.length - before === Number(allowed), `publish: ${label}`);
+    if (!allowed) assert(!calls.slice(start).some(call => call.to === 'p'), `restricted player probe: ${label}`);
+    else assert(JSON.stringify(p.painted.at(-1)) === JSON.stringify({ sourceHash: hash, summary }), `payload: ${label}`);
+    await p.sharing.request('cast', hash);
+    assert(p.painted.length - before === 2 * Number(allowed), `history: ${label}`);
+  }
+  result.textContent = 'PASS';
+} catch (error) {
+  result.textContent = `FAIL: ${error.stack ?? error}`;
+}
+</script>
+</html>

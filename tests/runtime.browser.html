@@ -4,13 +4,19 @@
 <link rel="stylesheet" href="../styles/highlighter.css">
 <pre id="result">RUNNING</pre>
 <script type="module">
-import { cache, startLiveClock, onCreateMessage, onRenderMessage, processCompendium, hasProviderKey, clearCache, saveImport, onDesignationChange, onSummaryPromptChange, summaryPrompt } from '../scripts/runtime.js';
+import { cache, startLiveClock, onCreateMessage, onRenderMessage, processCompendium, hasProviderKey, clearCache, saveImport, onDesignationChange, refreshSharing, refreshVisibility, isDesignatedGM, onSummaryPromptChange, summaryPrompt } from '../scripts/runtime.js';
 import { spellContent as fingerprint } from '../scripts/content.js';
 const spellContent = (item, style = summaryPrompt()) => fingerprint(item, style, settings.model, settings.reasoningEffort);
 import { showSummary, clearSummary, DEFAULT_SUMMARY_PROMPT, effectiveSummaryPrompt } from '../scripts/summary.js';
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
-const settings = { gmId: 'test-gm', autoRequest: true, providerUrl: 'https://example.invalid/v1/chat/completions', model: 'synthetic', reasoningEffort: '', summaryPrompt: '', summaryPromptOverride: 'legacy', concurrency: 2, retryOnce: false, requestTimeout: 60, debugLogging: false };
+const settings = { processHere: true, visibility: 'gm', showSummaries: true, autoRequest: true, providerUrl: 'https://example.invalid/v1/chat/completions', model: 'synthetic', reasoningEffort: '', summaryPrompt: '', summaryPromptOverride: 'legacy', concurrency: 2, retryOnce: false, requestTimeout: 60, debugLogging: false };
 globalThis.game = { world: { id: 'test-world' }, user: { isGM: true, id: 'test-gm' }, settings: { get: (_, key) => settings[key] }, packs: new Map() };
+game.user.active = true;
+game.users = Object.assign([game.user], {
+  get(id) { return this.find(user => user.id === id); },
+  getDesignatedUser(predicate) { return this.filter(predicate).find(user => user.active && user.isGM); }
+});
+game.socket = { on() {}, emit() {} };
 const structured = (sections, bullets) => ({ sections: sections.map(({ id, text }) => ({ id, bullets: bullets ?? [text] })) });
 const requestData = options => JSON.parse(JSON.parse(options.body).messages[1].content);
 const reply = value => Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(value) } }] });
@@ -43,7 +49,11 @@ const originalCardHTML = root => {
 };
 const pause = () => new Promise(resolve => setTimeout(resolve, 20));
 async function until(condition) {
-  for (let i = 0; i < 100; i++) { if (await condition()) return; await pause(); }
+  const deadline = Date.now() + 2000;
+  do {
+    if (await condition()) return;
+    await new Promise(resolve => setTimeout(resolve, 4));
+  } while (Date.now() < deadline);
   throw new Error('Timed out in synthetic runtime test');
 }
 try {
@@ -60,6 +70,8 @@ try {
   Object.assign(game.settings, { register(_, key, options) { registered.set(key, options); }, registerMenu() {}, set() { writes++; } });
   await import('../scripts/main.js');
   hooks.get('init')();
+  hooks.get('ready')();
+  await until(isDesignatedGM);
   assert(registered.get('summaryPrompt').config === false && registered.has('summaryPromptOverride') && !registered.has('prompt') && !registered.has('summaryMode'), 'only summary prompt registered');
   const { CacheMenu } = await import('../scripts/menu.js');
   const menu = new CacheMenu();
@@ -71,24 +83,27 @@ try {
   menu.element.remove();
   const settingsForm = () => {
     const form = document.createElement('form');
-    form.innerHTML = `<div class="form-group"><select name="pf2e-chat-card-clarity.gmId"><option value="">Disabled</option><option value="test-gm">Test GM</option><option value="other-gm">Other GM</option></select></div>
+    form.innerHTML = `<div class="form-group"><input type="checkbox" name="pf2e-chat-card-clarity.processHere"></div><div class="form-group"><select name="pf2e-chat-card-clarity.visibility"><option value="gm">GM</option><option value="all">All</option></select></div><div class="form-group"><input type="checkbox" name="pf2e-chat-card-clarity.showSummaries" checked></div>
       <div class="form-group"><input name="pf2e-chat-card-clarity.providerUrl" value="${settings.providerUrl}"></div>
       <div class="form-group"><input name="pf2e-chat-card-clarity.model" value="${settings.model}"></div>
       <div class="form-group"><label for="effort">Reasoning effort</label><select id="effort" name="pf2e-chat-card-clarity.reasoningEffort">${Object.entries(registered.get('reasoningEffort').choices).map(([value, label]) => `<option value="${value}" ${settings.reasoningEffort === value ? 'selected' : ''}>${label}</option>`).join('')}</select></div>`;
     form.insertAdjacentHTML('beforeend', '<div class="form-group"><label for="summary-prompt">Summary prompt</label><div class="form-fields"><input id="summary-prompt" name="pf2e-chat-card-clarity.summaryPromptOverride"></div></div>');
-    for (const [name, type] of [['requestTimeout', 'range'], ['retryOnce', 'checkbox'], ['debugLogging', 'checkbox']]) {
+    form.insertAdjacentHTML('beforeend', '<div class="form-group"><button type="button" data-key="pf2e-chat-card-clarity.cache" data-action="menu">Open Spell Cache</button></div>');
+    for (const [name, type] of [['requestTimeout', 'range'], ['retryOnce', 'checkbox'], ['debugLogging', 'checkbox'], ['autoRequest', 'checkbox'], ['concurrency', 'range']]) {
       form.insertAdjacentHTML('beforeend', `<div class="form-group"><label for="${name}">${name}</label><div class="form-fields"><input id="${name}" name="pf2e-chat-card-clarity.${name}" type="${type}" min="5" max="180" value="60"></div></div>`);
     }
     form.querySelector('#summary-prompt').defaultValue = settings.summaryPromptOverride;
-    form.elements.namedItem('pf2e-chat-card-clarity.gmId').value = settings.gmId;
+    form.elements.namedItem('pf2e-chat-card-clarity.processHere').checked = settings.processHere;
     document.body.append(form);
     hooks.get('renderSettingsConfig')({}, form);
     return form;
   };
-  settings.gmId = '';
+  settings.processHere = false;
   game.user.isGM = false;
   let form = settingsForm();
-  assert(!form.querySelector('input[type=password], #psh-clear-key, #psh-test-connection, [name$=".providerUrl"], [name$=".model"], [name$=".reasoningEffort"], [name$=".summaryMode"], [name$=".summaryPromptOverride"], [name$=".requestTimeout"], [name$=".retryOnce"], [name$=".debugLogging"], [data-psh-prompt]'), 'player has no provider or prompt controls');
+  assert(!form.querySelector('input[type=password], #psh-clear-key, #psh-test-connection, [name$=".processHere"], [name$=".visibility"], [name$=".providerUrl"], [name$=".model"], [name$=".reasoningEffort"], [name$=".summaryMode"], [name$=".summaryPromptOverride"], [name$=".requestTimeout"], [name$=".retryOnce"], [name$=".debugLogging"], [data-psh-prompt]'), 'player has no provider or prompt controls');
+  assert(form.querySelector('[name$=".showSummaries"]')?.checked, 'player has native summary preference');
+  assert([...form.querySelectorAll('[name^="pf2e-chat-card-clarity."]')].every(control => control.name === 'pf2e-chat-card-clarity.showSummaries') && !form.querySelector('[data-key="pf2e-chat-card-clarity.cache"], button'), 'player has no processor configuration or cache menu');
   form.remove();
   game.user.isGM = true;
   form = settingsForm();
@@ -130,16 +145,16 @@ try {
   const endpoint = form.elements.namedItem('pf2e-chat-card-clarity.providerUrl');
   endpoint.value = 'https://other.invalid/chat';
   endpoint.dispatchEvent(new Event('input', { bubbles: true }));
-  const designation = form.elements.namedItem('pf2e-chat-card-clarity.gmId');
+  const optIn = form.elements.namedItem('pf2e-chat-card-clarity.processHere');
   const model = form.elements.namedItem('pf2e-chat-card-clarity.model');
   model.value = 'unsaved-model';
   password.value = 'synthetic-key';
   const clearKey = form.querySelector('#psh-clear-key');
   const connection = form.querySelector('#psh-test-connection');
-  const selectGM = value => {
-    designation.value = value;
-    designation.dispatchEvent(new Event('input', { bubbles: true }));
-    designation.dispatchEvent(new Event('change', { bubbles: true }));
+  const selectProcessor = value => {
+    optIn.checked = value;
+    optIn.dispatchEvent(new Event('input', { bubbles: true }));
+    optIn.dispatchEvent(new Event('change', { bubbles: true }));
     assert(!password.disabled && !clearKey.disabled && !connection.disabled && password.value === 'synthetic-key', 'designation does not gate or reset provider controls');
   };
   const status = form.querySelector('#psh-prompt-status');
@@ -206,7 +221,7 @@ try {
   clearKey.checked = false;
   assert(!submits && !writes && calls === beforeCalls && JSON.stringify(localStorage) === beforeLocal && JSON.stringify(await cache.exportData()) === beforeCache, 'toggles never submit, write settings, credentials or cache, or request');
   form.removeEventListener('submit', watchSubmit);
-  selectGM('other-gm');
+  selectProcessor(false);
   const liveFetch = globalThis.fetch;
   let testRequest;
   globalThis.fetch = async (url, options) => {
@@ -220,11 +235,11 @@ try {
     effort.value = 'xhigh';
     effort.dispatchEvent(new Event('change', { bubbles: true }));
     connection.click();
-    selectGM('test-gm');
+    selectProcessor(true);
     await until(() => connection.getAttribute('aria-disabled') === 'false');
     assert(testRequest?.url === endpoint.value && testRequest.key === 'Bearer synthetic-key' && testRequest.body.model === model.value && testRequest.body.reasoning_effort === 'xhigh' && testRequest.body.messages[0].content === effectiveSummaryPrompt(DEFAULT_SUMMARY_PROMPT), 'one-pass test uses unsaved values');
     assert(form.querySelector('[data-psh-test] [role="status"]').textContent.startsWith('Connection successful'), 'designation change does not invalidate test');
-    assert(!hasProviderKey(endpoint.value) && settings.gmId === '' && settings.reasoningEffort === '', 'test does not save key, designation or effort');
+    assert(!hasProviderKey(endpoint.value) && settings.processHere === false && settings.reasoningEffort === '', 'test does not save key, designation or effort');
     connection.click();
     effort.value = 'max';
     effort.dispatchEvent(new Event('change', { bubbles: true }));
@@ -235,14 +250,14 @@ try {
   assert(![...new FormData(form).values()].includes(password.value), 'key excluded from native form data');
   form.addEventListener('submit', () => {
     settings.summaryPromptOverride = submittedPrompt();
-    settings.gmId = designation.value;
+    settings.processHere = optIn.checked;
     settings.model = model.value;
     settings.reasoningEffort = effort.value;
     settings.providerUrl = endpoint.value;
   });
   form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-  assert(hasProviderKey(endpoint.value) && settings.gmId === 'test-gm' && settings.model === 'unsaved-model' && settings.reasoningEffort === 'max', 'same-submit URL, model, effort, key and designation saved together');
-  settings.gmId = 'other-gm';
+  assert(hasProviderKey(endpoint.value) && settings.processHere === true && settings.model === 'unsaved-model' && settings.reasoningEffort === 'max', 'same-submit URL, model, effort, key and designation saved together');
+  settings.processHere = false;
   form.remove();
   form = settingsForm();
   assert(!form.querySelector('#psh-prompt-override').checked && form.querySelector('#summary-prompt').value === DEFAULT_SUMMARY_PROMPT && summaryPrompt('future default') === 'future default', 'unrelated save follows future defaults; non-designated GM can configure');
@@ -252,7 +267,7 @@ try {
   assert(hasProviderKey(settings.providerUrl), 'blank save preserves existing key');
   const editedUrl = form.elements.namedItem('pf2e-chat-card-clarity.providerUrl');
   const testButton = form.querySelector('#psh-test-connection');
-  assert(!testButton.labels.length && testButton.textContent.trim() === 'Test Connection', 'button named by visible text');
+  assert(testButton.labels.length === 1 && testButton.labels[0].textContent.trim() === 'Provider connection' && testButton.textContent.trim() === 'Test Connection', 'connection button has visible label and action text');
   password.value = 'pending-key';
   editedUrl.value = 'https://changed.invalid/chat';
   editedUrl.dispatchEvent(new Event('input', { bubbles: true }));
@@ -361,10 +376,12 @@ try {
   assert(!checkbox().checked && follows() && settings.summaryPrompt === customDraft, 'saved off never reimports old custom');
   assert(calls === beforeCalls, 'all prompt saves and resets make no requests');
   form.remove();
-  settings.gmId = 'test-gm';
+  settings.processHere = true;
   settings.model = 'synthetic';
   settings.reasoningEffort = '';
   settings.providerUrl = 'https://example.invalid/v1/chat/completions';
+  refreshSharing();
+  await until(isDesignatedGM);
   await cache.clear();
   startLiveClock();
   const text = 'Only silver doors are permitted to open.';
@@ -399,21 +416,57 @@ try {
   onCreateMessage(normal); onRenderMessage(normal, document.createElement('article'));
   const nonspell = msg('nonspell', text, { item: { type: 'weapon', system: { description: { value: text } } } });
   onCreateMessage(nonspell); onRenderMessage(nonspell, card(text));
-  for (const [gmId, isGM] of [['', true], ['other-gm', true], ['test-gm', false]]) {
-    settings.gmId = gmId;
+  for (const [processHere, isGM, model] of [[false, true, 'synthetic'], [true, true, ''], [true, false, 'synthetic']]) {
+    settings.processHere = processHere;
+    settings.model = model;
     game.user.isGM = isGM;
-    const other = msg(`unauthorized-${gmId}-${isGM}`, text);
+    refreshSharing();
+    await until(() => !isDesignatedGM());
+    const other = msg(`unauthorized-${processHere}-${isGM}`, text);
     onCreateMessage(other); onRenderMessage(other, card(text));
     for (const action of [processCompendium, clearCache, () => saveImport({ version: 3, entries: [] })]) {
       let denied = false;
-      try { await action(); } catch (error) { denied = /Select this GM/.test(error.message); }
+      try { await action(); } catch (error) { denied = /elected processing GM/.test(error.message); }
       assert(denied, 'unauthorized cache operations rejected');
     }
   }
   game.user.isGM = true;
-  settings.gmId = 'test-gm';
-  await pause();
+  settings.processHere = true;
+  refreshSharing();
+  await until(isDesignatedGM);
   assert(calls === 0, 'hidden, rolls and other GM do not request');
+  // A viewer with no processor/result stays entirely on the native card, including detached renders.
+  const viewer = msg('viewer', text), viewerRoot = card(text, false), viewerHTML = viewerRoot.innerHTML;
+  const getSetting = game.settings.get, getCache = cache.get;
+  game.user.isGM = false;
+  settings.processHere = false;
+  game.messages = new Map([[viewer.id, viewer]]);
+  game.settings.get = (namespace, name) => {
+    assert(['visibility', 'showSummaries', 'processHere'].includes(name), `viewer read processor setting ${name}`);
+    return getSetting(namespace, name);
+  };
+  let viewerCacheReads = 0;
+  cache.get = async () => { viewerCacheReads++; throw new Error('viewer accessed cache'); };
+  try {
+    refreshSharing();
+    onRenderMessage(viewer, viewerRoot);
+    settings.visibility = 'all'; refreshVisibility();
+    settings.showSummaries = false; refreshVisibility();
+    document.body.append(viewerRoot);
+    settings.showSummaries = true; refreshVisibility();
+    await pause();
+    assert(viewerRoot.innerHTML === viewerHTML && !viewerCacheReads && calls === 0, 'viewer never uses cache/provider or gains processor controls');
+  } finally {
+    cache.get = getCache;
+    game.settings.get = getSetting;
+    delete game.messages;
+    viewerRoot.remove();
+    game.user.isGM = true;
+    settings.processHere = true;
+    settings.visibility = 'gm';
+    refreshSharing();
+    await until(isDesignatedGM);
+  }
   const a = msg('a', text), b = msg('b', text);
   const first = card(text, false), second = card(text, false);
   const collapsed = document.createElement('div');
@@ -498,14 +551,17 @@ try {
   const before = calls, count = await cache.count();
   const running = processCompendium();
   await until(() => calls > before);
-  settings.gmId = 'other-gm';
-  onDesignationChange();
+  settings.processHere = false;
+  refreshSharing();
+  await until(() => !isDesignatedGM());
   assert(!marked(first) && !marked(second), 'losing designation removes existing summaries');
   releaseRequest();
   await running;
   assert(calls === before + 1 && await cache.count() === count, 'losing designation stops bulk requests and prevents late cache writes');
   globalThis.fetch = liveFetch;
-  settings.gmId = 'test-gm';
+  settings.processHere = true;
+  refreshSharing();
+  await until(isDesignatedGM);
   assert(await saveImport({ version: 3, entries: [] }) === 0, 'designated GM can import');
   await clearCache();
   assert(await cache.count() === 0, 'designated GM can clear cache');
@@ -536,14 +592,18 @@ try {
     root.querySelector('section').innerHTML = '<p class="stats"><button>Native stat</button></p><hr class="item-block-divider"><p>' + html + '</p>';
     return root;
   };
-  settings.gmId = 'other-gm';
+  settings.processHere = false;
+  refreshSharing();
+  await until(() => !isDesignatedGM());
   const deniedSummary = makeCard(), deniedHTML = deniedSummary.innerHTML;
   const deniedMessage = msg('non-designated-summary', raw);
   onCreateMessage(deniedMessage); onRenderMessage(deniedMessage, deniedSummary);
   await pause();
   assert(deniedSummary.innerHTML === deniedHTML && calls === beforeSummary + 1, 'non-designated GM cannot request or display summaries');
   deniedSummary.remove();
-  settings.gmId = 'test-gm';
+  settings.processHere = true;
+  refreshSharing();
+  await until(isDesignatedGM);
   const root = makeCard(), section = root.querySelector('section');
   const originalNodes = [...section.childNodes], paragraph = section.lastChild;
   const nodes = [...paragraph.querySelectorAll('a, .action-glyph')];
@@ -645,18 +705,21 @@ try {
   const plain = msg('plain-live', 'Only allies are permitted to pass through the barrier for one round.');
   const plainRoot = makeCard('Only allies are permitted to pass through the barrier for one round.');
   output = ['Allies only; pass barrier for 1 round.'];
-  onCreateMessage(plain); onRenderMessage(plain, plainRoot);
+  hooks.get('createChatMessage')(plain, {}, game.user.id);
+  hooks.get('renderChatMessageHTML')(plain, plainRoot, { message: plain });
   await until(() => plainRoot.querySelector('.psh-summary'));
-  assert(calls === beforeSummary + 3, 'untagged live summary miss');
+  assert(calls === beforeSummary + 3, 'fresh untagged spell requests through render hook with messageData');
   const exported = await cache.exportData();
   assert(exported.version === 3 && exported.entries.length === 2 && !JSON.stringify(exported).includes('<'), 'export contains summaries and token IDs only');
   await clearCache();
   assert(await cache.count() === 0, 'clear summaries');
   assert(await saveImport(exported) === 2 && await cache.count() === 2, 'summary import roundtrip');
-  settings.gmId = 'other-gm'; onDesignationChange();
+  settings.processHere = false; refreshSharing();
+  await until(() => !isDesignatedGM());
   assert(section.innerHTML === originalHTML && originalNodes.every((node, i) => section.childNodes[i] === node), 'designation cleanup restores exact original');
   nodes[1].click(); assert(clicks.get(nodes[1]) === 2, 'cleanup preserves roll listener');
-  settings.gmId = 'test-gm'; onDesignationChange();
+  settings.processHere = true; refreshSharing();
+  await until(isDesignatedGM);
   onRenderMessage(message, root); await until(() => marked(root));
   assert(calls === beforeSummary + 3, 'imported summary reused without request');
   const stale = msg('stale-summary', 'Only one creature can enter.');
@@ -671,13 +734,15 @@ try {
   output = ['One creature only.'];
   onCreateMessage(stale); onRenderMessage(stale, staleRoot);
   await until(() => calls === beforeSummary + 4);
-  settings.gmId = 'other-gm'; onDesignationChange();
+  settings.processHere = false; refreshSharing();
+  await until(() => !isDesignatedGM());
   releaseSummary(); await pause();
   const staleContent = await spellContent(stale.item);
   assert(originalCardHTML(staleRoot) === staleHTML && await cache.get(staleContent.hash, staleContent.sections) === null, 'designation change aborts in-flight summary and leaves original');
   // The same compendium item can change prose or markup without changing its ID.
   globalThis.fetch = summaryFetch;
-  settings.gmId = 'test-gm'; onDesignationChange();
+  settings.processHere = true; refreshSharing();
+  await until(isDesignatedGM);
   settings.autoRequest = false;
   documents.set('plain', plain.item);
   const beforeEdit = calls;
@@ -932,8 +997,8 @@ try {
   game.user.isGM = false;
   const beforePlayer = manualLogs.length;
   reprocess.click();
-  onRenderMessage(manualMessage, manualRoot);
-  assert(!manualRoot.querySelector('.psh-reprocess') && manualCalls === 3 && confirms === 5 && manualLogs.length === beforePlayer, 'player cannot invoke stale action or receive a button or diagnostics');
+  hooks.get('renderChatMessageHTML')(manualMessage, manualRoot, { message: manualMessage });
+  assert(!manualRoot.querySelector('.psh-reprocess') && manualCalls === 3 && confirms === 5 && manualLogs.length === beforePlayer, 'player cannot invoke stale action or receive retry/reprocess controls or diagnostics');
   game.user.isGM = true;
   settings.reasoningEffort = 'medium'; registered.get('reasoningEffort').onChange();
   const otherEffort = await spellContent(manualMessage.item);
@@ -941,7 +1006,7 @@ try {
   onRenderMessage(manualMessage, manualRoot);
   await pause();
   answer = true;
-  const staleButton = manualRoot.querySelector('.psh-reprocess');
+  let staleButton = manualRoot.querySelector('.psh-reprocess');
   let releaseManual;
   manualGate = new Promise(resolve => { releaseManual = resolve; });
   staleButton.click();
@@ -953,7 +1018,11 @@ try {
   const otherModel = await spellContent(manualMessage.item);
   assert(otherModel.hash !== otherEffort.hash, 'model isolates cache');
   releaseManual(); manualGate = undefined;
-  await until(() => !staleButton.disabled);
+  await until(isDesignatedGM);
+  await until(() => {
+    staleButton = manualRoot.querySelector('.psh-reprocess');
+    return staleButton && !staleButton.disabled;
+  });
   assert(manualCalls === 4 && await cache.get(otherEffort.hash, otherEffort.sections) === null && !marked(manualRoot), 'model change during manual request prevents late write/display');
   onRenderMessage(manualMessage, manualRoot);
   await pause();

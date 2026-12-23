@@ -55,7 +55,7 @@
 .psh-cache-dialog button[data-action] {
   flex: 1 1 9rem;
   height: auto;
-  min-height: 32px;
+  min-height: 44px;
   min-width: 0;
   max-width: 100%;
   white-space: normal;
@@ -83,14 +83,24 @@
   margin: 0;
 }
 
-#psh-test-connection:is(:hover,:focus-visible) {
-  color: white;
-  background: #903d2b;
-}
-
-.psh-setting :is(input, textarea, select):focus-visible {
+.psh-setting :is(input, textarea, select, button):focus-visible,
+.psh-cache-content :is(input, button):focus-visible,
+.psh-cache-dialog button:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 2px;
+}
+
+.psh-setting {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+#settings-config .psh-setting.psh-preference > :is(label, .hint) {
+  color: inherit;
+}
+
+.psh-setting [data-psh-sharing-status]:empty {
+  display: none;
 }
 
 .psh-setting range-picker {
@@ -214,11 +224,16 @@
 }
 
 @media (max-width: 520px) {
-  #settings-config:has(section.tab.active[data-tab="pf2e-chat-card-clarity"] [data-psh-prompt]) > .window-content {
+  #settings-config:has(section.tab.active[data-tab="pf2e-chat-card-clarity"] .psh-setting) {
+    left: 0 !important;
+    min-width: 0;
+    max-width: 100vw;
+  }
+  #settings-config:has(section.tab.active[data-tab="pf2e-chat-card-clarity"] .psh-setting) > .window-content {
     flex-direction: column;
     align-items: stretch;
   }
-  #settings-config:has(section.tab.active[data-tab="pf2e-chat-card-clarity"] [data-psh-prompt]) > .window-content > aside.flexcol {
+  #settings-config:has(section.tab.active[data-tab="pf2e-chat-card-clarity"] .psh-setting) > .window-content > aside.flexcol {
     flex: 0 0 auto;
     width: 100%;
     max-width: none;
@@ -226,25 +241,27 @@
     max-height: min(25vh, 8rem);
     overflow: auto;
   }
-  #settings-config:has(section.tab.active[data-tab="pf2e-chat-card-clarity"] [data-psh-prompt]) > .window-content > .main.flexcol {
+  #settings-config:has(section.tab.active[data-tab="pf2e-chat-card-clarity"] .psh-setting) > .window-content > .main.flexcol {
     flex: 1;
     width: 100%;
     min-width: 0;
     min-height: 0;
   }
-  #settings-config:has(section.tab.active[data-tab="pf2e-chat-card-clarity"] [data-psh-prompt]) .main > .categories {
+  #settings-config:has(section.tab.active[data-tab="pf2e-chat-card-clarity"] .psh-setting) .main > .categories {
     min-width: 0;
     min-height: 0;
   }
 }
 
-@media (pointer: coarse) {
+@media (any-pointer: coarse) {
   .psh-setting :is(input, select, button, textarea),
   .psh-cache-content button,
-  .psh-cache-content input {
+  .psh-cache-content input,
+  .psh-cache-dialog button {
     min-height: 44px;
     font-size: 16px;
   }
+  .psh-setting input[type="checkbox"] { min-width: 44px; }
 }
 
 /* Keep the native PF2e chat typography and controls. */

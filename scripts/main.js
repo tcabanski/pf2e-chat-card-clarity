@@ -1,4 +1,4 @@
-import { ID, onCreateMessage, onRenderMessage, startLiveClock, onDesignationChange, onSummaryPromptChange, summaryPromptOverride, hasProviderKey, saveProviderKey, testProviderConnection } from './runtime.js';
+import { ID, onCreateMessage, onRenderMessage, startLiveClock, onDesignationChange, onSummaryPromptChange, summaryPromptOverride, hasProviderKey, saveProviderKey, testProviderConnection, initSharing, startSharing, refreshSharing, refreshVisibility, processingGM } from './runtime.js';
 import { CacheMenu } from './menu.js';
 import { DEFAULT_SUMMARY_PROMPT } from './summary.js';
 import { safeReason, REASONING_EFFORTS } from './provider.js';
@@ -99,26 +99,89 @@ function renderPromptOverride(field) {
   }, { capture: true });
 }
 
-// SettingsConfig renders its native form groups together. Keep both credential
-// controls unnamed, so Foundry's FormDataExtended never receives the key.
-function renderProviderSettings(app, html) {
-  for (const control of html.querySelectorAll(`[name^="${ID}."]`)) {
-    control.closest('.form-group')?.classList.add('psh-setting');
+function preferenceGroup(control) {
+  const group = control?.closest('.form-group');
+  if (!group) return;
+  group.classList.add('psh-preference');
+  control.id ||= `psh-${control.name.split('.').pop()}`;
+  const label = group.querySelector('label');
+  if (label) label.htmlFor = control.id;
+  const hint = group.querySelector('.hint');
+  if (hint) {
+    hint.id ||= `${control.id}-hint`;
+    const descriptions = new Set((control.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean));
+    descriptions.add(hint.id);
+    control.setAttribute('aria-describedby', [...descriptions].join(' '));
   }
+  return group;
+}
+
+function refreshProcessorStatus(root = document) {
+  for (const status of root.querySelectorAll('[data-psh-processor-status]')) {
+    if (!game.user?.isGM) continue;
+    const processor = processingGM();
+    const message = processor ? `Processing GM (saved settings): ${processor.name}`
+      : 'Saved settings: no GM ready. Enable processing, enter URL and model, then save.';
+    if (status.textContent !== message) status.textContent = message;
+  }
+}
+
+// SettingsConfig renders native groups, including restricted menu buttons.
+// Filter by the current role even if the user was unknown during registration.
+function renderProviderSettings(app, html) {
   const field = name => html.querySelector(`[name="${ID}.${name}"]`);
-  const url = field('providerUrl'), model = field('model'), effort = field('reasoningEffort');
-  if (!game.user?.isGM) {
-    for (const name of ['summaryPromptOverride', 'reasoningEffort', 'requestTimeout', 'debugLogging', 'retryOnce']) field(name)?.closest('.form-group')?.remove();
-    // Keep client settings registered, but omit these fields from player forms.
-    url?.closest('.form-group')?.remove();
-    model?.closest('.form-group')?.remove();
+  const gm = Boolean(game.user?.isGM);
+  for (const control of html.querySelectorAll(`[name^="${ID}."]`)) {
+    const group = control.closest('.form-group');
+    if (gm === (control.name === `${ID}.showSummaries`)) group?.remove();
+    else group?.classList.add('psh-setting');
+  }
+  const menus = html.querySelectorAll(`[data-key="${ID}.cache"], [data-menu="${ID}.cache"], [data-tab="${ID}"] button:is([data-action="menu"], [data-action="submenu"])`);
+  if (!gm) {
     html.querySelectorAll('[data-psh-credentials], [data-psh-clear-group], [data-psh-test]').forEach(group => {
       const password = group.querySelector('input[type="password"]');
       if (password) password.value = '';
       group.remove();
     });
+    for (const group of html.querySelectorAll(`[data-tab="${ID}"] .form-group`)) {
+      if (!group.contains(field('showSummaries'))) group.remove();
+    }
+    for (const menu of menus) (menu.closest('.form-group') ?? menu).remove();
+    const control = field('showSummaries');
+    const group = preferenceGroup(control);
+    if (group) {
+      let status = group.querySelector('[data-psh-sharing-status]');
+      if (!status) {
+        status = document.createElement('p');
+        status.className = 'hint';
+        status.id = 'psh-sharing-status';
+        status.setAttribute('data-psh-sharing-status', '');
+        group.append(status);
+      }
+      status.textContent = game.settings.get(ID, 'visibility') === 'all' ? '' : 'The GM is not currently sharing AI summaries with players.';
+      const descriptions = new Set((control.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean));
+      descriptions.add(status.id);
+      control.setAttribute('aria-describedby', [...descriptions].join(' '));
+    }
     return;
   }
+  for (const menu of menus) menu.closest('.form-group')?.classList.add('psh-setting');
+  preferenceGroup(field('visibility'));
+  const process = field('processHere');
+  const processGroup = preferenceGroup(process);
+  if (processGroup && !processGroup.querySelector('[data-psh-processor-status]')) {
+    const status = document.createElement('p');
+    status.className = 'hint';
+    status.id = 'psh-processor-status';
+    status.setAttribute('data-psh-processor-status', '');
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+    status.setAttribute('aria-atomic', 'true');
+    processGroup.append(status);
+    process.setAttribute('aria-describedby', [process.getAttribute('aria-describedby'), status.id].filter(Boolean).join(' '));
+  }
+  refreshProcessorStatus(html);
+  const url = field('providerUrl'), model = field('model'), effort = field('reasoningEffort');
   renderPromptOverride(field);
   const modelGroup = model?.closest('.form-group');
   const anchor = effort?.closest('.form-group');
@@ -139,7 +202,7 @@ function renderProviderSettings(app, html) {
       <div class="form-fields"><input id="psh-clear-key" type="checkbox" autocomplete="off"></div>
     </div>
     <div class="form-group psh-setting" data-psh-test>
-      <label>Provider connection</label>
+      <label for="psh-test-connection">Provider connection</label>
       <div class="form-fields"><button id="psh-test-connection" type="button" aria-describedby="psh-test-hint">Test Connection</button></div>
       <p class="hint" id="psh-test-hint">Tests current values with synthetic text. May cost money; no settings or cache changes.</p>
       <p class="hint" role="status" aria-atomic="true"></p>
@@ -240,13 +303,21 @@ function renderProviderSettings(app, html) {
 
 Hooks.once('init', () => {
   if (!supported()) return;
-  const register = (key, options) => game.settings.register(ID, key, { config: true, scope: 'client', ...options });
-  register('gmId', {
-    name: 'Designated GM', hint: 'Only the selected GM can see AI spell summaries and process or manage the spell cache. Disabled turns off automation; any GM can configure and test the provider before saving.',
-    scope: 'world', default: '', onChange: safely(onDesignationChange),
-    type: new foundry.data.fields.StringField({ blank: true, choices: () => Object.fromEntries([
-      ['', 'Disabled'], ...(game.users?.filter(user => user.isGM).map(user => [user.id, user.name]) ?? [])
-    ]) })
+  initSharing();
+  const register = (key, options) => game.settings.register(ID, key, {
+    config: !game.user || game.user.isGM === (key !== 'showSummaries'), scope: 'client', ...options
+  });
+  register('visibility', {
+    name: 'Spell summary visibility', hint: 'Choose who can see AI-generated summaries. Original chat message permissions still apply, and players can turn summaries off in their own chat.',
+    scope: 'world', type: String, choices: { gm: 'GM Only', all: 'GM and Players' }, default: 'gm', onChange: safely(refreshVisibility)
+  });
+  register('showSummaries', {
+    name: 'Show spell summaries in my chat', hint: 'Turn this off to see original PF2e spell text instead of shared AI summaries. This changes only your view.',
+    scope: 'user', type: Boolean, default: true, onChange: safely(refreshVisibility)
+  });
+  register('processHere', {
+    name: 'Process spells in this browser', hint: 'Let this GM session process spells. Only one GM processes at a time. AI requests may cost money. Credentials stay in this browser.',
+    type: Boolean, default: false, onChange: safely(refreshSharing)
   });
   register('summaryPrompt', { config: false, type: String, default: '' });
   register('summaryPromptOverride', {
@@ -254,14 +325,14 @@ Hooks.once('init', () => {
     type: String, default: 'legacy', onChange: safely(onSummaryPromptChange)
   });
   register('autoRequest', {
-    name: 'Request AI results for new spells', hint: 'Off by default. The designated GM sends new, uncached spell descriptions to the provider. May cost money.',
+    name: 'Request AI results for new spells', hint: 'Off by default. The processing GM sends new, uncached spell descriptions to the AI provider. May cost money.',
     scope: 'world', type: Boolean, default: false
   });
   register('providerUrl', {
     name: 'Chat completions URL', hint: 'Browser-local provider URL for this GM. Full OpenAI-compatible chat/completions URL. HTTPS or HTTP loopback only; no credentials.',
-    type: String, default: ''
+    type: String, default: '', onChange: safely(refreshSharing)
   });
-  register('model', { name: 'Provider model', hint: 'Browser-local model identifier accepted by your endpoint.', type: String, default: '', onChange: safely(onDesignationChange) });
+  register('model', { name: 'Provider model', hint: 'Browser-local model identifier accepted by your endpoint.', type: String, default: '', onChange: safely(refreshSharing) });
   register('reasoningEffort', {
     name: 'Reasoning effort', hint: 'Higher effort may increase latency and cost. Some models reject explicit effort; use Provider default if needed.',
     type: String, default: '', choices: Object.fromEntries([['', 'Provider default'], ...REASONING_EFFORTS.map((value, i) => [value, ['Low', 'Medium', 'High', 'Extra High', 'Maximum'][i]])]),
@@ -269,16 +340,18 @@ Hooks.once('init', () => {
   });
   register('requestTimeout', { name: 'Request timeout (seconds)', hint: 'Time limit per provider attempt (5–180 seconds).', type: Number, default: 60, range: { min: 5, max: 180, step: 1 } });
   register('retryOnce', { name: 'Retry new spell requests once', hint: 'Retry transient failures or invalid output on live spells only. May incur extra AI charges.', type: Boolean, default: true });
-  register('debugLogging', { name: 'Debug logging', hint: 'Designated GM only: log safe request attempts and final spell outcomes (name, model, effort, cache and status) to the browser console. No rules text, prompt, URL or credentials.', type: Boolean, default: false });
+  register('debugLogging', { name: 'Debug logging', hint: 'Processing GM only: log safe request attempts and final spell outcomes (name, model, effort, cache and status) to the browser console. No rules text, prompt, URL or credentials.', type: Boolean, default: false });
   register('concurrency', { name: 'Concurrent requests', hint: 'Shared limit for live and compendium requests.', type: Number, default: 2, range: { min: 1, max: 4, step: 1 } });
   game.settings.registerMenu(ID, 'cache', {
-    name: 'Spell Cache', label: 'Open Spell Cache', hint: 'Process the spell compendium or transfer cached spell results.',
+    name: 'Spell Cache', label: 'Open Spell Cache', hint: 'The processing GM can process the spell compendium or transfer cached spell results.',
     icon: 'fa-solid fa-book', type: CacheMenu, restricted: true
   });
+  globalThis.document?.addEventListener('psh-processor-change', safely(() => refreshProcessorStatus()));
   Hooks.on('renderSettingsConfig', safely(renderProviderSettings));
-  Hooks.on('renderChatMessageHTML', safely(onRenderMessage));
+  Hooks.on('renderChatMessageHTML', safely((message, root) => onRenderMessage(message, root)));
   Hooks.once('ready', () => {
     startLiveClock();
+    startSharing();
     Hooks.on('createChatMessage', safely(onCreateMessage));
   });
 });

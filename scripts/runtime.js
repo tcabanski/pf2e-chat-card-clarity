@@ -1,4 +1,5 @@
-import { clearSummary, clearSummaries, showSummary, DEFAULT_SUMMARY_PROMPT } from './summary.js';
+import { clearSummary, clearSummaries, showSummary, validateSummary, DEFAULT_SUMMARY_PROMPT } from './summary.js';
+import { createSharing } from './sharing.js';
 import { spellContent } from './content.js';
 import { SpellCache } from './storage.js';
 import { requestSummary, validateProviderConfig, validateProviderUrl, validateProviderKey, ProviderAuthError, ProviderError, safeReason, timeoutSeconds, REASONING_EFFORTS } from './provider.js';
@@ -31,8 +32,23 @@ export function onSummaryPromptChange() {
   if (summaryStyle() !== previous) onDesignationChange();
 }
 let session = new AbortController();
+const sharing = createSharing({ eligible, changed: onDesignationChange, lookup, receive });
+export function initSharing() { sharing.init(); }
+export function startSharing() { sharing.start(); }
+export function processingGM() { return sharing.processor() ?? null; }
 export function isDesignatedGM() {
-  return Boolean(game.user?.isGM && game.user.id === setting('gmId') && setting('gmId'));
+  return Boolean(game.user?.isGM && setting('processHere') === true && processingGM()?.id === game.user.id);
+}
+function eligible() {
+  try {
+    if (!game.user?.isGM || setting('processHere') !== true) return false;
+    validateProviderConfig(providerConfig());
+    return true;
+  } catch { return false; }
+}
+export function refreshSharing() {
+  onDesignationChange();
+  sharing.refresh();
 }
 // Credential configuration is independent of the designated automation GM.
 function requireProviderGM() { if (!game.user?.isGM) throw new Error('Only GMs can configure or test the provider.'); }
@@ -62,8 +78,9 @@ export function saveProviderKey(url, value, clear = false) {
     else if (clear || (record && record.url !== url)) localStorage.removeItem(slot);
   } catch { throw new Error('Could not save or clear the browser API key. Check browser storage permissions.'); }
 }
-export async function testProviderConnection(url, model, value, clear = false, requestTimeout = setting('requestTimeout'), reasoningEffort = '') {
+export async function testProviderConnection(url, model, value, clear = false, requestTimeout, reasoningEffort = '') {
   requireProviderGM();
+  if (requestTimeout === undefined) requestTimeout = setting('requestTimeout');
   let key;
   try { key = clear ? '' : validateProviderKey(value) || savedKey(url); } catch { throw new ProviderError('config'); }
   await requestSummary({ sections: [{ id: 0, kind: 'common', title: '', text: 'The target can move only once per turn.' }], context: [] },
@@ -79,7 +96,8 @@ export function onDesignationChange() {
   liveNotices.clear();
   clearSummaries();
   rendered.clear();
-  if (!isDesignatedGM()) globalThis.document?.querySelectorAll('.psh-reprocess').forEach(button => button.remove());
+  sharedRequests.clear();
+  refreshCards(true);
 }
 const model = () => String(setting('model') ?? '').trim();
 const effort = () => String(setting('reasoningEffort') ?? '').trim();
@@ -153,7 +171,7 @@ let forceRun;
 let maintenance = false;
 let manual = false;
 let confirming = false;
-function requireGM() { if (!isDesignatedGM()) throw new Error('Select this GM in world settings first.'); }
+function requireGM() { if (!isDesignatedGM()) throw new Error('Only the elected processing GM can manage summaries.'); }
 async function maintain(task) {
   requireGM();
   if (bulk || queue.busy || maintenance || manual) throw new Error('Wait for active requests or cancel processing, then try again.');
@@ -294,8 +312,12 @@ export async function processCompendium({ force = false, signal, onProgress = ()
 }
 
 const CARD = '.pf2e.chat-card.item-card[data-cast-rank] > section.card-content';
+const SECRET = '.secret, [data-visibility]:not([data-visibility="all"])';
 const recent = new Map();
 const rendered = new Map();
+const tracked = new WeakMap();
+const cards = new Set();
+const sharedRequests = new Map();
 const generation = new WeakMap();
 const painted = new WeakMap();
 const buttons = new WeakMap();
@@ -373,19 +395,152 @@ export function isNewMessage(message, now, readyAt) {
   const stamp = message.timestamp;
   return Number.isFinite(stamp) && stamp >= readyAt && stamp >= now - LIVE_MS && stamp <= now + 5000;
 }
-function visibleSpell(message) {
-  return isDesignatedGM() && message?.visible && message.isContentVisible && !message.isRoll && message.item?.type === 'spell';
+function spellVisible(message) {
+  return message?.visible && message.isContentVisible && !message.isRoll && message.item?.type === 'spell';
+}
+function publicSpell(message) {
+  return spellVisible(message) && !message.blind && !message.whisper?.length && !message.isPrivate
+    && (!message.rollMode || message.rollMode === 'publicroll');
+}
+function visibleSpell(message) { return isDesignatedGM() && spellVisible(message); }
+function mayReceive(message) {
+  return !isDesignatedGM() && publicSpell(message) && (game.user?.isGM ||
+    (setting('visibility') === 'all' && setting('showSummaries') === true));
 }
 function paintable(section) {
   return section && !section.closest('[hidden], [aria-hidden="true"]');
 }
-function connectedCard(section) {
-  if (!paintable(section) || !section.isConnected) return false;
+function visiblyPaintable(section) {
+  if (!paintable(section)) return false;
   for (let node = section; node; node = node.parentElement) {
     const style = getComputedStyle(node);
     if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || style.opacity === '0') return false;
   }
   return true;
+}
+// Weak roots include cards rendered before insertion and history outside the live window.
+function track(message, root) {
+  const previous = tracked.get(root);
+  if (!previous) {
+    for (const ref of cards) if (!ref.deref()) cards.delete(ref);
+    cards.add(new WeakRef(root));
+  } else if (previous.id !== message.id) {
+    const section = root.querySelector(CARD);
+    clearSummary(section);
+    painted.delete(section);
+  }
+  tracked.set(root, message);
+}
+function refreshCards(includeProcessor = false) {
+  if (!includeProcessor && isDesignatedGM()) return;
+  for (const ref of cards) {
+    const root = ref.deref();
+    if (!root) { cards.delete(ref); continue; }
+    const message = tracked.get(root);
+    const section = root.querySelector(CARD);
+    if (includeProcessor && section) painted.delete(section);
+    const current = game.messages ? game.messages.get(message.id) : message;
+    if (current) onRenderMessage(current, root, true);
+    else if (section) {
+      generation.delete(section); clearSummary(section); painted.delete(section); buttons.get(section)?.button.remove();
+    }
+  }
+}
+export function refreshVisibility() {
+  sharedRequests.clear();
+  refreshCards();
+}
+const sourceOf = message => message?.item?.system?.description?.value;
+async function sharedContent(id, permitted) {
+  const message = game.messages?.get(id);
+  if (message?.id !== id || !permitted(message)) return null;
+  const source = sourceOf(message), user = game.user?.id, role = game.user?.isGM, world = game.world?.id;
+  if (typeof source !== 'string') return null;
+  const template = document.createElement('template');
+  template.innerHTML = source;
+  if (template.content.querySelector(SECRET)) return null;
+  const valid = () => {
+    const current = game.messages?.get(id);
+    return game.user?.id === user && game.user?.isGM === role && game.world?.id === world &&
+      current?.id === id && permitted(current) && sourceOf(current) === source;
+  };
+  const content = await spellContent(message.item);
+  return content && valid() ? { content, valid } : null;
+}
+async function lookup(id) {
+  try {
+    const signal = session.signal;
+    const shared = await sharedContent(id, message => isDesignatedGM() && publicSpell(message));
+    if (!shared || signal.aborted || !shared.valid()) return null;
+    const content = await contentFor(game.messages.get(id).item);
+    if (!content || signal.aborted || !shared.valid()) return null;
+    const summary = await cache.get(content.hash, content.sections);
+    if (!summary || signal.aborted || !shared.valid() || (await contentFor(game.messages.get(id)?.item))?.hash !== content.hash
+      || signal.aborted || !shared.valid()) return null;
+    return { sourceHash: shared.content.hash, summary };
+  } catch { return null; }
+}
+async function publish(id, content, summary, valid) {
+  try {
+    const shared = await sharedContent(id, message => isDesignatedGM() && publicSpell(message));
+    if (!shared || !valid() || !shared.valid()) return;
+    if ((await contentFor(game.messages.get(id)?.item))?.hash !== content.hash || !valid() || !shared.valid()) return;
+    await sharing.publish(id, shared.content.hash, summary);
+  } catch { /* Sharing never affects local rendering or cache. */ }
+}
+function connectedCard(section) { return section?.isConnected && visiblyPaintable(section); }
+function sharedPaintable(section) {
+  return visiblyPaintable(section) && !section.closest(SECRET) && !section.querySelector(SECRET);
+}
+async function receive(id, payload) {
+  try {
+    const shared = await sharedContent(id, mayReceive);
+    if (!shared || !shared.valid()) return null;
+    const { content } = shared;
+    if (payload === undefined) return content.hash;
+    if (payload?.sourceHash !== content.hash) return null;
+    validateSummary(payload.summary, content.sections);
+    for (const ref of cards) {
+      const root = ref.deref();
+      if (!root) { cards.delete(ref); continue; }
+      if (tracked.get(root)?.id !== id || (root.dataset.messageId && root.dataset.messageId !== id)) continue;
+      const section = root.querySelector(CARD);
+      if (!shared.valid() || !sharedPaintable(section)) continue;
+      const previous = painted.get(section);
+      if (previous?.content.hash === content.hash && JSON.stringify(previous.summary) === JSON.stringify(payload.summary)) continue;
+      const original = section.querySelector('.psh-summary-toggle')?.textContent === 'Show summary';
+      try {
+        paint(section, content, payload.summary);
+        if (original) section.querySelector('.psh-summary-toggle')?.click();
+      } catch { painted.delete(section); clearSummary(section); }
+    }
+    return content.hash;
+  } catch { return null; }
+}
+async function requestShared(id, root, section, token) {
+  try {
+    const shared = await sharedContent(id, mayReceive);
+    if (generation.get(section) !== token || root.querySelector(CARD) !== section || (root.dataset.messageId && root.dataset.messageId !== id)) return;
+    if (!shared || !shared.valid() || !sharedPaintable(section)) { clearSummary(section); painted.delete(section); return; }
+    const hash = shared.content.hash;
+    if (painted.get(section)?.content.hash === hash) return;
+    clearSummary(section);
+    painted.delete(section);
+    // A second render of the same message can reuse an already validated live result.
+    for (const ref of cards) {
+      const other = ref.deref();
+      if (!other || other === root || tracked.get(other)?.id !== id) continue;
+      const previous = painted.get(other.querySelector(CARD));
+      if (previous?.content.hash === hash) { paint(section, shared.content, previous.summary); return; }
+    }
+    const key = JSON.stringify([id, hash]);
+    const now = Date.now();
+    if (now - (sharedRequests.get(key) ?? -Infinity) < 30_000) return;
+    for (const [key, time] of sharedRequests) if (now - time >= 30_000) sharedRequests.delete(key);
+    if (sharedRequests.size >= 256) return;
+    sharedRequests.set(key, now);
+    await sharing.request(id, hash);
+  } catch { /* Original remains usable. */ }
 }
 function paint(section, content, summary) {
   const status = showSummary(section, content, summary);
@@ -479,6 +634,7 @@ function reprocessButton(message, root, section) {
       stage = 'cache-failure';
       await cache.put(content.hash, content.sections, summary);
       await check();
+      void publish(id, content, summary, valid);
       outcome(diagnosticItem, config, 'refresh', status);
       feedback(status === 'displayed' ? 'Spell summary refreshed.' : status === 'partial-original' ? 'Spell refreshed; some original rules retained.' : 'Spell refreshed; original rules retained.');
     } catch (error) {
@@ -528,15 +684,22 @@ export function onCreateMessage(message) {
   const root = rendered.get(message.id)?.root.deref();
   if (root) onRenderMessage(message, root);
 }
-export function onRenderMessage(message, root) {
+export function onRenderMessage(message, root, cacheOnly = false) {
   const section = root.querySelector(CARD);
+  if (section) track(message, root);
   if (!visibleSpell(message) || !paintable(section)) {
-    if (section) { buttons.get(section)?.button.remove(); generation.delete(section); clearSummary(section); }
+    if (section) {
+      buttons.get(section)?.button.remove();
+      const token = {};
+      generation.set(section, token);
+      if (mayReceive(message) && sharedPaintable(section)) void requestShared(message.id, root, section, token);
+      else { clearSummary(section); painted.delete(section); }
+    }
     if (!isDesignatedGM()) refreshActions();
     return;
   }
   const state = reprocessButton(message, root, section);
-  if (manual?.section === section) return;
+  if (manual?.section === section && manual.signal === session.signal) return;
   state.pending = true;
   state.hash = undefined;
   updateAction(state);
@@ -559,7 +722,7 @@ export function onRenderMessage(message, root) {
   const diagnosticItem = { name: message.item.name };
   const finish = status => outcome(diagnosticItem, diagnosticConfig, cacheStatus, status);
   void (async () => {
-    const live = recent.get(message.id);
+    const live = cacheOnly ? undefined : recent.get(message.id);
     let content;
     const source = message.item.system?.description?.value;
     try { content = await contentFor(message.item, diagnosticConfig); } catch {
@@ -630,7 +793,10 @@ export function onRenderMessage(message, root) {
       return;
     }
     if (summary) {
-      try { finish(paint(section, content, summary)); } catch {
+      try {
+        finish(paint(section, content, summary));
+        void publish(id, content, summary, valid);
+      } catch {
         finish('render-failure');
         await notice(new ProviderError('render'));
       }
