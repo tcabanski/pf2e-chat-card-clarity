@@ -6,9 +6,13 @@ Optional single-tenant backend for the Foundry module. Cached summaries can be u
 
 ## Quick start
 
-Use the complete source checkout (not the module ZIP) on Linux with Docker Compose v2, OpenSSL, curl and Tailscale. Follow the [Tailscale Serve setup](TAILNET.md), checking existing services first. From the source checkout root, run `./server/start.sh https://foundry.example.com` (replace with your exact Foundry origin). For AI generation, add the trusted provider origin as the second argument, e.g. `https://api.example.invalid`. The script builds and starts the service, generates private credentials on first run, and binds HTTP to loopback. The Dockerfile uses the pinned `golang:1.27.5-bookworm` builder and a minimal non-root runtime with public CA certificates and embedded prompts.
+Use the complete source checkout (not the module ZIP) on Linux with Docker Engine, Docker Compose v2, OpenSSL, curl and Tailscale. Follow the [Tailscale Serve setup](TAILNET.md), checking existing services first. From the source checkout root, run `./server/start.sh https://foundry.example.com` (replace with your exact Foundry origin). For AI generation, add the trusted provider origin as the second argument, e.g. `https://api.example.invalid`. The script builds and starts the service, generates private credentials on first run, and binds HTTP to loopback. The Dockerfile uses the pinned `golang:1.27.5-bookworm` builder and a minimal non-root runtime with public CA certificates and embedded prompts.
 
 For a GM browser on the Docker host itself, the loopback URL `http://127.0.0.1:8080` may suffice, subject to browser policy. Remote GM browsers connect directly to the service, not through the Foundry server; their `localhost` is their own machine. Use the tailnet HTTPS URL for remote access. See the [module guide](../README.md#shared-configuration) for the actual settings and cache/job controls.
+
+Before creating credentials, `start.sh` verifies Docker Engine (not Podman) and Compose, then checks running containers on that Engine across all projects. It refuses another container with Compose service `clarity` or entrypoint `/app/clarity`, except for one canonical `clarity` container of the chosen project during upgrade. The check does not stop or remove conflicts. Run stack changes one at a time: direct Compose or Portainer deployments bypass this point-in-time guard.
+
+`docker compose ps` shows Docker health in the status column. In Portainer, use the same Docker endpoint and inspect the `clarity` container's health and health history. The image probes unauthenticated `GET /health` over container loopback; it checks HTTP availability, not the provider. An unhealthy status alone does not trigger `restart: unless-stopped`.
 
 ## Configuration
 
@@ -21,7 +25,7 @@ For a GM browser on the Docker host itself, the loopback URL `http://127.0.0.1:8
 | `CLARITY_ORIGINS` | Comma-separated exact allowed Foundry browser origins (HTTPS or HTTP loopback) |
 | `CLARITY_PROVIDER_ORIGINS` | Comma-separated exact trusted provider origins; leave empty for cache-only operation |
 | `CLARITY_PORT` | Host loopback port, default 8080; container port remains 8080 |
-| `COMPOSE_PROJECT_NAME` | Default `chat-card-clarity`; override for isolated Compose resources, using a separate free host port |
+| `COMPOSE_PROJECT_NAME` | Default `chat-card-clarity`; keep the same project name on upgrades to reuse its volume |
 
 Origins consist of scheme, hostname and port (if non-default), not paths, queries or trailing slashes. For a full provider URL `https://api.example.invalid/v1/chat/completions`, allow `https://api.example.invalid`. With **Shared server (central)** saved in **Spell Cache**, set the **Chat completions URL** in **Configure AI Provider** and select **Save provider**. The Go server makes the request. A trusted HTTP provider can be allowed explicitly; its traffic is unencrypted. The supplied Compose network does not automatically join other stacks, and a provider at `localhost` would mean inside the service container. Use a trusted route reachable from the container. Do not disable certificate verification for HTTPS providers.
 
@@ -46,7 +50,7 @@ Both endpoints are read-only and accept either bearer token. Neither contacts th
 
 ## Data, backups and upgrades
 
-The image runs as UID/GID 65532 with a read-only root filesystem, dropped capabilities and no new privileges. Only `/data` is mounted writable. Compose scopes the service, network and named `data` volume to the selected project (default volume name `chat-card-clarity_data`). Changing project names selects a different volume; it does not migrate data.
+The image runs as UID/GID 65532 with a read-only root filesystem, dropped capabilities and no new privileges. Only `/data` is mounted writable. Compose scopes the service, network and local-driver `data` volume to the selected project (default volume name `chat-card-clarity_data`). The volume lives on the Docker Engine host, not in the checkout or on the Portainer server. On the same endpoint, find it under **Volumes** in Portainer or check its `Mountpoint` with `docker volume inspect chat-card-clarity_data`. The volume survives container recreation; changing project names selects a different volume and does not migrate data. The local volume persists through host reboots, and if Docker is enabled at boot, `restart: unless-stopped` resumes a previously running service unless it was explicitly stopped.
 
 **Treat the entire volume, host disk and backups as sensitive.** The bbolt database (`clarity.db`) contains settings including provider credentials, cached summaries and job records; `jetstream/` contains persistent queue storage. Do not assume encryption at rest or that deleting a job securely erases its source text. Restrict host/Docker access and protect disk and backup storage. Docker administrators can inspect container environment credentials. The separate private env file contains the service bearer tokens, not the provider key.
 
@@ -63,7 +67,7 @@ Allow jobs to finish before stopping if possible. With the service stopped, back
 
 To update after backing up, rerun `./server/start.sh` from the new checkout root with the same origins, project name, port and private env file. Keep the existing volume. `docker compose down` normally preserves named volumes; **never use `down -v` or delete the volume unless you intend to lose all shared summaries, jobs and provider settings/credentials.** The v4 JSON cache export is useful for summary migration, not full disaster recovery: it excludes settings, credentials, jobs and queue state.
 
-The v0.7.0 sync journal is additive; existing cache rows, settings, and job receipts keep their formats. If rolling back to v0.6.0, stop the new service first and keep a backup. On re-upgrade the new service rebuilds its sync metadata and invalidates old cursors, so changes made while rolled back are included in the next snapshot. This does not imply compatibility with other versions or future disk formats.
+The v0.7.0 sync journal is additive; existing cache rows, settings, and job receipts keep their formats. For rollback, stop the new service, preserve a separate current backup, and restore the matching pre-upgrade volume snapshot and private env file before starting the older build. This restores data to the snapshot point. On re-upgrade the new service rebuilds its sync metadata and invalidates old cursors.
 
 ## Troubleshooting
 

@@ -21,3 +21,4 @@ services:
       - no-new-privileges:true
 volumes:
   data:
+    driver: local

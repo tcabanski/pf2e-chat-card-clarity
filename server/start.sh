@@ -34,6 +34,33 @@ cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")"
 [[ -f compose.yaml ]] || fail 'Missing sibling compose.yaml.'
 for tool in docker openssl curl; do command -v "$tool" >/dev/null || fail "Missing $tool."; done
 
+project=${COMPOSE_PROJECT_NAME:-chat-card-clarity}
+components=$(docker version --format '{{range .Server.Components}}{{println .Name}}{{end}}') &&
+  [[ $'\n'$components$'\n' == *$'\nEngine\n'* ]] || fail 'A reachable Docker Engine is required (not a Podman shim).'
+docker compose version >/dev/null || fail 'Docker Compose v2 (docker compose) is required.'
+
+# Point-in-time check; serialize stack changes against this Engine.
+containers=$(docker ps --quiet --no-trunc) || fail 'Could not list running Docker containers.'
+classify='{{- $service := index .Config.Labels "com.docker.compose.service" -}}
+{{- if and (eq $service "clarity") (eq (index .Config.Labels "com.docker.compose.container-number") "1") (eq (index .Config.Labels "com.docker.compose.oneoff") "False" "false") -}}
+upgrade {{index .Config.Labels "com.docker.compose.project"}} {{.Name}}
+{{- else if or (eq $service "clarity") (and .Config.Entrypoint (eq (index .Config.Entrypoint 0) "/app/clarity")) -}}
+clarity
+{{- else -}}other{{- end -}}'
+existing=0
+while IFS= read -r id; do
+  [[ -n $id ]] || continue
+  instance=$(docker container inspect --format "$classify" -- "$id") || fail 'Could not inspect running Docker containers.'
+  case $instance in
+    other) ;;
+    "upgrade $project /$project-clarity-1"|"upgrade $project /${project}_clarity_1")
+      (( existing == 0 )) || fail 'More than one running Clarity container; inspect before upgrading.'
+      existing=1 ;;
+    clarity|upgrade\ *) fail "Another Clarity container is running ($id); inspect before starting." ;;
+    *) fail 'Unexpected Docker container inspection result.' ;;
+  esac
+done <<< "$containers"
+
 env_file=.chat-card-clarity.env
 if [[ ! -e $env_file && ! -L $env_file ]]; then
   admin=$(openssl rand -hex 32)
@@ -58,7 +85,7 @@ unset admin token
 # Compose otherwise gives inherited shell variables precedence over --env-file.
 unset CLARITY_ADMIN_TOKEN CLARITY_TOKEN CLARITY_ORIGINS CLARITY_PROVIDER_ORIGINS
 export CLARITY_PORT=$port
-compose=(docker compose --project-name "${COMPOSE_PROJECT_NAME:-chat-card-clarity}" --env-file "$env_file" -f compose.yaml)
+compose=(docker compose --project-name "$project" --env-file "$env_file" -f compose.yaml)
 "${compose[@]}" up -d --build
 
 url="http://127.0.0.1:$port"

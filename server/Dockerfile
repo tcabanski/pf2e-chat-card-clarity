@@ -14,4 +14,5 @@ WORKDIR /app
 COPY --from=build /clarity /app/clarity
 USER 65532:65532
 EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=3s --start-period=15s --retries=3 CMD ["/app/clarity", "healthcheck"]
 ENTRYPOINT ["/app/clarity"]

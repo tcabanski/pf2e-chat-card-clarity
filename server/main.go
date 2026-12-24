@@ -27,8 +27,11 @@ func main() {
 	}
 }
 func run() error {
+	if len(os.Args) == 2 && os.Args[1] == "healthcheck" {
+		return probeHealth(&http.Transport{}) // No proxy lookup for the Docker loopback probe.
+	}
 	if len(os.Args) != 1 {
-		return errors.New("No command-line arguments accepted.")
+		return errors.New("Unknown command-line arguments.")
 	}
 	admin, token := os.Getenv("CLARITY_ADMIN_TOKEN"), os.Getenv("CLARITY_TOKEN")
 	if !validTokens(admin, token) {
