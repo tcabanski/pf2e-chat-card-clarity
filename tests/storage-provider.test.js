@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { effectiveSummaryPrompt } from '../scripts/summary.js';
-import { SpellCache } from '../scripts/storage.js';
 import { requestSummary, validateProviderConfig, ProviderAuthError, ProviderError, safeReason, timeoutSeconds, REASONING_EFFORTS } from '../scripts/provider.js';
 
 const sections = [
@@ -12,140 +11,8 @@ const content = { sections, context: [{ id: '{{0}}', type: 'UUID', label: 'Force
 const value = { sections: [{ id: 0, bullets: ['Use {{0}}.'] }, { id: 1, bullets: ['Use {{1}}.'] }] };
 const wire = { sections: [{ id: 0, bullets: ['Use [LINK_0_FORCE_BARRAGE].'] }, { id: 1, bullets: ['Use [LINK_1_SHIELD].'] }] };
 const swapped = { sections: [{ id: 0, bullets: ['Both {{0}} {{1}}.'] }, { id: 1, bullets: ['Failure.'] }] };
-const hash = n => `s3:${n.toString(16).padStart(16, '0')}`;
 const config = { url: 'https://example.invalid/v1/chat/completions', model: 'synthetic', key: 'synthetic-secret', summaryPrompt: 'Use short bullets.' };
 const response = (content, finish_reason = 'stop') => Response.json({ choices: [{ message: { content }, finish_reason }] });
-
-// ponytail: asynchronous in-memory IDB subset for exercising the cache API without a browser.
-// Replace with browser integration coverage when running against Foundry is available.
-function memoryIDB() {
-  const rows = new Map();
-  return {
-    open(name, version) {
-      assert.equal(name, 'pf2e-chat-card-clarity');
-      assert.equal(version, 1);
-      const request = { result: {
-        createObjectStore(name) { assert.equal(name, 'summaries'); }, close() {},
-        transaction() {
-          const tx = { objectStore: () => store };
-          let pending = 0;
-          const operation = action => {
-            pending++;
-            const req = {};
-            queueMicrotask(() => {
-              req.result = structuredClone(action());
-              req.onsuccess?.();
-              if (--pending === 0) tx.oncomplete?.();
-            });
-            return req;
-          };
-          const store = {
-            get: key => operation(() => rows.get(key)),
-            put: row => operation(() => rows.set(row.hash, structuredClone(row)).size),
-            getAll: () => operation(() => Array.from(rows.values())),
-            count: () => operation(() => rows.size),
-            clear: () => operation(() => rows.clear()),
-            delete: key => operation(() => rows.delete(key)),
-          };
-          return tx;
-        },
-      } };
-      queueMicrotask(() => { request.onupgradeneeded?.(); request.onsuccess?.(); });
-      return request;
-    },
-  };
-}
-
-test('cache is lazy, persistent, minimal, source-bound and merges imports atomically', async t => {
-  const lazy = new SpellCache(); // No indexedDB access at construction.
-  const original = globalThis.indexedDB;
-  globalThis.indexedDB = memoryIDB();
-  t.after(() => { if (original === undefined) delete globalThis.indexedDB; else globalThis.indexedDB = original; });
-  assert.equal(await lazy.get(hash(1), sections), null);
-  const initial = lazy.inventoryRevision;
-  await lazy.put(hash(1), sections, value);
-  assert.ok(lazy.inventoryRevision > initial);
-  assert.deepEqual(await new SpellCache().get(hash(1), sections), value);
-  assert.equal(await lazy.get(hash(1), [sections[0]]), null);
-  assert.equal(await lazy.get(hash(1)), null);
-  await assert.rejects(lazy.put(hash(1), sections, swapped));
-  await assert.rejects(lazy.put(hash(1), undefined, value));
-  assert.deepEqual(await lazy.get(hash(1), sections), value);
-  const exported = { version: 4, entries: [{ hash: hash(1), summary: value }] };
-  assert.deepEqual(await lazy.exportData(), exported);
-  for (const version of [1, 2]) await assert.rejects(lazy.importData({ ...exported, version }));
-  for (const invalid of [
-    { hash: 'invalid', summary: value }, { hash: hash(4) + '\n', summary: value },
-    { hash: hash(4).replace('s3:', 's1:'), summary: value },
-    { hash: hash(4), clauses: [] }, { hash: hash(4), summary: value, text: content.text },
-    { hash: hash(3), summary: value }, { hash: hash(4), summary: [] },
-    ...[[' '], ['> Orphan'], ['<img>'], ['{{1}}'], ['x'.repeat(128 * 1024 + 1)], [1], Array(1)].map(bullets => ({ hash: hash(4), summary: { sections: [{ id: 0, bullets }] } })),
-    { hash: hash(4), summary: { sections: [{ id: 1, bullets: ['Rule.'] }] } },
-  ]) await assert.rejects(lazy.importData({ version: 3, entries: [{ hash: hash(3), summary: value }, invalid] }));
-  assert.equal(await lazy.count(), 1);
-  assert.equal(await lazy.importData({ version: 3, entries: [
-    { hash: hash(1), summary: swapped }, { hash: hash(3), summary: swapped },
-  ] }), 1);
-  assert.deepEqual(await lazy.get(hash(1), sections), value);
-  assert.equal(await lazy.get(hash(3), sections), null, 'imported section mismatch rejected on use');
-  await lazy.clear();
-  assert.equal(await lazy.count(), 0);
-  assert.equal(await lazy.importData(exported), 1);
-  assert.deepEqual(await lazy.get(hash(1), sections), value);
-});
-
-test('committed local writes and cross-tab notifications advance inventory, not reads or no-op imports', async t => {
-  const peers = [];
-  const originalIDB = globalThis.indexedDB, originalChannel = globalThis.BroadcastChannel;
-  globalThis.indexedDB = memoryIDB();
-  globalThis.BroadcastChannel = class {
-    constructor() { peers.push(this); }
-    postMessage() { for (const peer of peers) if (peer !== this) peer.onmessage(); }
-  };
-  t.after(() => { globalThis.indexedDB = originalIDB; globalThis.BroadcastChannel = originalChannel; });
-  const first = new SpellCache(), second = new SpellCache();
-  await second.count();
-  await first.put(hash(1), sections, value);
-  assert.ok(first.inventoryRevision > 0 && second.inventoryRevision > 0);
-  const revision = second.inventoryRevision;
-  assert.equal(await first.importData(await first.exportData()), 0);
-  assert.equal(second.inventoryRevision, revision);
-  await first.clear();
-  assert.ok(second.inventoryRevision > revision);
-});
-
-test('v3 migration validates matching source, preserves unmatched backups, and prefers v4', async t => {
-  const original = globalThis.indexedDB;
-  globalThis.indexedDB = memoryIDB();
-  t.after(() => { if (original === undefined) delete globalThis.indexedDB; else globalThis.indexedDB = original; });
-  const cache = new SpellCache();
-  const modern = n => `s4:${n.toString(16).padStart(64, '0')}`;
-  const entries = [{ hash: hash(1), summary: value }, { hash: hash(2), summary: swapped }, { hash: hash(3), summary: value }];
-  assert.equal(await cache.importData({ version: 3, entries }), 3);
-  assert.equal(await cache.get(modern(2), sections, hash(2)), null);
-  assert.equal(await cache.get(modern(1), sections, hash(99)), null);
-  assert.equal(await cache.get(modern(1), sections, modern(2)), null);
-  assert.deepEqual(await cache.get(modern(1), sections, hash(1)), value);
-  assert.deepEqual(await cache.get(modern(1), sections), value);
-  assert.equal(await cache.get(hash(1), sections), null);
-  await cache.put(modern(4), sections, { original: true });
-  assert.deepEqual(await cache.get(modern(4), sections, hash(3)), { original: true });
-  const backup = await cache.exportData();
-  assert.equal(backup.version, 4);
-  assert.deepEqual(new Set(backup.entries.map(entry => entry.hash)), new Set([modern(1), modern(4), hash(2), hash(3)]));
-  await cache.clear();
-  assert.equal(await cache.importData(backup), 4);
-  assert.equal(await cache.importData(backup), 0);
-  assert.deepEqual(await cache.get(modern(3), sections, hash(3)), value);
-  assert.equal(await cache.get(modern(2), sections, hash(2)), null);
-  for (const invalid of [
-    { version: 3, entries: [{ hash: modern(9), summary: value }] },
-    { version: 4, entries: [{ hash: modern(9), summary: value }, { hash: modern(9), summary: value }] },
-    { version: 4, entries: [{ hash: 's4:' + 'A'.repeat(64), summary: value }] },
-    { version: 4, entries: [{ hash: modern(9), summary: value, extra: 1 }] },
-  ]) await assert.rejects(cache.importData(invalid));
-  assert.equal(await cache.count(), 4);
-});
 
 test('provider usage is reported only for valid token counts, including unsuccessful model replies', async t => {
   let usage, finish = 'stop';

@@ -19,10 +19,7 @@ try {
   assert(first.text === 'Only allies can pass 🐉. Not {{0}}. {{1}}', 'flat source comparison unchanged');
   assert(first.sections.length === 2 && first.sections.every(s => s.kind === 'common'), 'ordinary paragraph boundaries');
   assert(!JSON.stringify(first.sections).includes('abcdefghijklmnop') && !JSON.stringify(first.context).includes('abcdefghijklmnop'), 'no private identifiers in provider data');
-  assert(/^s3:[0-9a-f]{16}$/.test(first.legacyHash), 'legacy fingerprint');
-  assert(crypto.subtle ? /^s4:[0-9a-f]{64}$/.test(first.hash) : first.hash === first.legacyHash, 'secure content fingerprint or local-only fallback');
-  const changedStyle = await spellContent(item('<p>Only <b>allies</b>&nbsp;can pass 🐉.</p><p>Not @UUID[Actor.abcdefghijklmnop]{a creature}. @Damage[2d6[fire]]</p>'), 'Custom', 'other', 'high');
-  assert(changedStyle.legacyHash !== first.legacyHash && (!crypto.subtle || changedStyle.hash === first.hash), 'style changes only legacy fingerprint');
+  assert(/^s4:[0-9a-f]{64}$/.test(first.hash), 'v4 fingerprint');
   assert(await spellContent(item('<p>&nbsp;</p>')) === null, 'empty HTML');
   for (const raw of ['<p hidden>Invisible</p>', '<script>window.bad = true<\/script>', '<p>Before <img alt="image"> after</p>']) {
     let rejected = false;

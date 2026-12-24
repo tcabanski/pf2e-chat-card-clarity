@@ -1,6 +1,6 @@
-import { summarySource, effectiveSummaryPrompt } from './summary.js';
+import { summarySource } from './summary.js';
 
-export async function spellContent(item, style, model = '', reasoningEffort = '') {
+export async function spellContent(item) {
   if (item?.type !== 'spell') return null;
   const source = item.system?.description?.value;
   if (typeof source !== 'string' || !source.trim()) return null;
@@ -9,21 +9,7 @@ export async function spellContent(item, style, model = '', reasoningEffort = ''
   template.innerHTML = source;
   const content = summarySource(template.content);
   if (!content.text) return null;
-
-  // Match old local cache entries; never send this fingerprint to the shared service.
-  const encoder = new TextEncoder();
-  let legacy = 0xcbf29ce484222325n;
-  for (const byte of encoder.encode(JSON.stringify([effectiveSummaryPrompt(style), source, model.trim(), reasoningEffort]))) {
-    legacy = BigInt.asUintN(64, (legacy ^ BigInt(byte)) * 0x100000001b3n);
-  }
-  const legacyHash = 's3:' + legacy.toString(16).padStart(16, '0');
-  let hash = legacyHash;
-  // Insecure contexts retain local v3 compatibility; shared requires native SHA-256.
-  if (globalThis.crypto?.subtle) {
-    try {
-      const digest = await globalThis.crypto.subtle.digest('SHA-256', encoder.encode(JSON.stringify(['spell', source])));
-      hash = 's4:' + Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
-    } catch { /* Native hashing unavailable; local cache only. */ }
-  }
-  return { hash, legacyHash, ...content };
+  if (!globalThis.crypto?.subtle) throw new Error('Spell Library requires HTTPS or HTTP on loopback for description hashing.');
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(['spell', source])));
+  return { hash: 's4:' + Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join(''), ...content };
 }

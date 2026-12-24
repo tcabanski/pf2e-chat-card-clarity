@@ -1,6 +1,6 @@
 <section>
   {{#if allowed}}
-  <form class="standard-form" data-ai-config data-location="{{#if remote}}shared{{else}}local{{/if}}" autocomplete="off" novalidate>
+  <form class="standard-form" data-ai-config autocomplete="off" novalidate>
     <p><strong data-config="scope"></strong></p>
     <p class="hint">Saving settings does not send an AI request. Close to discard unsaved changes.</p>
     <fieldset data-config="fields" disabled>
@@ -51,10 +51,10 @@
       {{/if}}
     </fieldset>
     {{#if provider}}
-    <p class="hint" id="{{id}}-test-hint">{{#if remote}}Tests the saved server provider, not this draft.{{else}}Tests the current URL, model, reasoning effort and key without saving.{{/if}} Sends synthetic text and may cost money.</p>
+    <p class="hint" id="{{id}}-test-hint">Tests the current URL, model, reasoning effort and key without saving. Sends synthetic text and may cost money.</p>
     {{/if}}
     <footer class="psh-actions form-footer">
-      {{#if provider}}<button type="button" data-config="test" aria-describedby="{{id}}-test-hint" disabled>{{#if remote}}Test saved provider{{else}}Test Connection{{/if}}</button>{{/if}}
+      {{#if provider}}<button type="button" data-config="test" aria-describedby="{{id}}-test-hint" disabled>Test Connection</button>{{/if}}
       <button type="submit" data-config="save" disabled>{{saveLabel}}</button>
     </footer>
     <p class="psh-status" data-config="status" role="status" aria-atomic="true"></p>

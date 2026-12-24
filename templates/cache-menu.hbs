@@ -1,170 +1,49 @@
-<section class="psh-cache-content standard-form">
-  {{#if gm}}
-    <section class="psh-cache-status" aria-label="Cache status">
-      <dl class="psh-counts">
-        <dt>Active cache</dt><dd data-value="backend">—</dd>
-        <dt>Stored entries</dt><dd data-value="count">—</dd>
-      </dl>
-      <p data-value="access" role="status"></p>
-      <p><strong>AI provider:</strong> <span data-value="provider-status"></span></p>
-      <div class="form-footer" data-provider-setup hidden>
-        <button type="button" data-action="configureProvider" hidden>Configure AI Provider</button>
-        <button type="button" data-action="configureLimits" hidden>Configure Processing Limits</button>
-        <button type="button" data-action="cacheSettings" hidden>Open cache settings</button>
+<section class="standard-form psh-cache-content" data-library>
+  <fieldset>
+    <legend>Current activity</legend>
+    <p data-activity role="status" aria-atomic="true" tabindex="-1">Checking for work…</p>
+    <progress data-progress aria-label="Current activity progress" max="100" hidden></progress>
+    <p data-metrics></p>
+    <p data-result role="status" aria-atomic="true"></p>
+    <div data-active-job></div>
+    <button type="button" data-do="stop" hidden>Cancel scan</button>
+    <p class="hint">Keep the Foundry tab open while a job runs. Closing this window won’t stop it.</p>
+  </fieldset>
+  <fieldset data-gm>
+    <legend>Transfer world summaries</legend>
+    <p class="hint">JSON contains all saved description versions, but no provider credentials or job checkpoints. Import replaces matching hashes only. Neither action uses AI.</p>
+    <div class="form-footer psh-actions">
+      <button type="button" data-do="export">Export JSON</button>
+      <button type="button" data-do="import">Import JSON</button>
+    </div>
+    <input type="file" accept=".json,application/json" data-file aria-label="Choose a Spell Library JSON file" hidden>
+  </fieldset>
+  <fieldset data-processor>
+    <legend>Generate PF2e spell summaries</legend>
+    <p class="hint">Scan the PF2e spells compendium for free. Generation sends spell rules to your configured provider and may cost money.</p>
+    <button type="button" data-do="scan">Scan spell inventory</button>
+    <p data-inventory>No inventory scanned.</p>
+    <div class="form-group">
+      <label for="{{id}}-quantity">Maximum spells per job</label>
+      <div class="form-fields">
+        <select id="{{id}}-quantity" data-quantity>
+          <option value="25" selected>25</option><option value="100">100</option><option value="custom">Custom</option><option value="0">All</option>
+        </select>
       </div>
-      <p class="hint" data-value="sync-status" hidden></p>
-    </section>
-
-    {{#if allowed}}
-      <fieldset data-cache-controls hidden>
-        <legend>Current activity</legend>
-        <p class="psh-status" role="status" aria-atomic="true" tabindex="-1" data-process-status><strong data-value="stage"></strong><span data-value="workflow"></span></p>
-        <progress data-scan-progress aria-label="Spell inventory scan progress" hidden></progress>
-        <p data-value="scan-elapsed" class="hint" hidden></p>
-        <div data-scan-cancel hidden><div class="form-footer"><button type="button" data-action="stopScan">Cancel scan</button></div></div>
-        <p data-value="job-refresh" role="status" aria-atomic="true"></p>
-        <p data-value="job-state"></p>
-        <p class="psh-status" data-value="job-status" role="status" aria-atomic="true" tabindex="-1"></p>
-        <div data-job-details hidden>
-          <div class="form-group stacked psh-setting" data-received-job>
-            <label for="psh-job-progress">Spells processed</label>
-            <div class="form-fields"><progress id="psh-job-progress" data-progress max="1" value="0"></progress></div>
-          </div>
-          <dl class="psh-counts" aria-label="Selected job counts" data-received-job>
-            <dt>Total</dt><dd data-value="total">—</dd>
-            <dt>Pending (includes in-flight)</dt><dd data-value="pending">—</dd>
-            <dt>Completed</dt><dd data-value="completed">—</dd>
-            <dt>Skipped</dt><dd data-value="skipped">—</dd>
-            <dt>Failed</dt><dd data-value="failed">—</dd>
-            <dt>Uncertain</dt><dd data-value="uncertain">—</dd>
-          </dl>
-          <p data-value="reason" data-received-job></p>
-          <div class="psh-actions form-footer">
-            <button type="button" data-action="pause" disabled>Pause</button>
-            <button type="button" data-action="resume" disabled>Resume</button>
-            <button type="button" data-action="cancel" disabled>Cancel job</button>
-            <button type="button" data-action="retry" disabled><span data-value="retry-label">Retry failures</span></button>
-          </div>
-          <p class="hint" data-value="usage" data-received-job></p>
-          <p class="hint" data-value="eta" data-received-job></p>
-          <p class="hint" data-value="job-lifetime" data-received-job></p>
-          <details data-failure-details hidden>
-            <summary>Failure details</summary>
-            <ul data-failures></ul>
-          </details>
-        </div>
-        <div class="form-footer"><button type="button" data-action="refresh">Refresh status</button></div>
-      </fieldset>
-
-      <fieldset data-cache-controls hidden>
-        <legend>Generate missing spell summaries</legend>
-        <div data-quantity-controls>
-          <div class="form-group psh-setting">
-            <label for="psh-job-quantity">Maximum spells per job</label>
-            <div class="form-fields">
-              <select id="psh-job-quantity" data-quantity data-idle aria-describedby="psh-quantity-status">
-                <option value="25">25</option>
-                <option value="100">100</option>
-                <option value="all">All eligible (limit 5,000)</option>
-                <option value="custom">Custom</option>
-              </select>
-            </div>
-          </div>
-          <div class="form-group psh-setting" data-custom hidden>
-            <label for="psh-job-max">Custom maximum (1–5,000)</label>
-            <div class="form-fields"><input id="psh-job-max" data-limit data-idle type="number" min="1" max="5000" step="1" value="25" aria-describedby="psh-quantity-status"></div>
-          </div>
-          <p class="hint" id="psh-quantity-status" data-value="quantity-status"></p>
-          <div class="form-footer"><button type="button" data-action="submit" disabled><span data-value="submit-label">Generate 25 missing summaries</span></button></div>
-        </div>
-        <p class="hint" data-value="scan">Generating checks the inventory first. You can also check it without using AI.</p>
-        <div class="form-footer"><button type="button" data-action="process" data-idle>Refresh spell inventory</button></div>
-        <dl class="psh-counts" aria-label="Spell compendium inventory" data-inventory hidden>
-          <dt>Compendium entries</dt><dd data-value="inventory-total">—</dd>
-          <dt>Eligible distinct spells</dt><dd data-value="inventory-eligible">—</dd>
-          <dt>Already cached</dt><dd data-value="inventory-cached">—</dd>
-          <dt>Missing</dt><dd data-value="inventory-missing">—</dd>
-          <dt>Duplicate content</dt><dd data-value="inventory-duplicate">—</dd>
-          <dt>Unsupported or unavailable</dt><dd data-value="inventory-unsupported">—</dd>
-        </dl>
-      </fieldset>
-
-      <details data-cache-controls hidden>
-        <summary>Job history and activity</summary>
-        <p class="hint" data-value="job-list-state" hidden></p>
-        <div class="form-group psh-setting" data-job-picker hidden>
-          <label for="psh-recent-job">View job details above</label>
-          <div class="form-fields"><select id="psh-recent-job" data-jobs data-idle></select></div>
-        </div>
-        <ol class="psh-activity" aria-label="Recent activity for this cache and GM" data-activity></ol>
-      </details>
-
-      <details data-cache-controls data-cache-tools hidden>
-        <summary>Cache tools</summary>
-        <fieldset>
-          <legend>Backup and restore active cache</legend>
-          <p class="hint">Import adds missing entries only. No AI requests.</p>
-          <p data-value="transfer-access"></p>
-          <div data-import>
-            <div class="form-group stacked psh-setting">
-              <label for="psh-cache-file">Cache JSON file (up to 20 MiB)</label>
-              <div class="form-fields"><input id="psh-cache-file" data-file data-idle type="file" accept=".json,application/json"></div>
-            </div>
-            <div class="form-footer"><button type="button" data-action="import" data-idle>Import JSON</button></div>
-          </div>
-          <div class="form-footer"><button type="button" data-action="export" data-idle>Export JSON</button></div>
-          <div data-merge-local hidden>
-            <p class="hint">Copy missing summaries that match public PF2e spells from this browser to the shared cache. The browser copy is kept.</p>
-            <div class="form-footer"><button type="button" data-action="migrate" data-idle>Merge missing local entries</button></div>
-          </div>
-        </fieldset>
-        <fieldset>
-          <legend>Replace or remove summaries</legend>
-          <p class="hint">Overwriting uses the last scan and selected maximum. The AI provider may charge; existing summaries are replaced only on success.</p>
-          <div class="psh-actions form-footer">
-            <button type="button" data-action="overwrite" disabled><span data-value="overwrite-label">Overwrite cached</span></button>
-            <button type="button" data-action="clear" data-idle>Clear local cache</button>
-          </div>
-        </fieldset>
-        <p class="psh-status" data-value="files-status" role="status" aria-atomic="true" tabindex="-1"></p>
-      </details>
-    {{/if}}
-
-    <details data-cache-settings>
-      <summary>Cache settings</summary>
-      <div class="form-group psh-setting">
-        <label for="psh-cache-location">Cache location</label>
-        <div class="form-fields">
-          <select id="psh-cache-location" data-field="backend" aria-describedby="psh-cache-location-hint">
-            <option value="local">This browser (local)</option>
-            <option value="shared">Shared server</option>
-          </select>
-        </div>
-        <p class="hint" id="psh-cache-location-hint">Switching cache location does not copy summaries.</p>
-      </div>
-      <div data-shared-connection hidden>
-        <div class="form-group stacked psh-setting">
-          <label for="psh-service-url">Shared server base URL</label>
-          <div class="form-fields"><input id="psh-service-url" data-field="serviceUrl" type="text" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="psh-service-url-hint"></div>
-          <p class="hint" id="psh-service-url-hint">Use HTTPS (HTTP for loopback only). Omit credentials, query strings, fragments, /v1 and trailing slash.</p>
-        </div>
-        <div class="form-group stacked psh-setting">
-          <label for="psh-service-token">Shared server token (this browser only)</label>
-          <div class="form-fields"><input id="psh-service-token" type="password" autocomplete="new-password" spellcheck="false" aria-describedby="psh-service-token-status"></div>
-          <p class="hint" id="psh-service-token-status" data-value="token-status"></p>
-        </div>
-        <div class="form-group psh-setting">
-          <label class="psh-check" for="psh-service-clear">Forget saved token on save</label>
-          <div class="form-fields"><input id="psh-service-clear" type="checkbox"></div>
-        </div>
-        <div class="form-footer"><button id="psh-service-test" type="button" data-action="testConnection">Test shared connection</button></div>
-        <p class="hint">Testing checks access without saving or calling AI.</p>
-      </div>
-      <div class="form-footer"><button type="button" data-action="saveConnection">Save cache settings</button></div>
-      <p class="hint" data-value="connection-draft"></p>
-      <p class="psh-status" data-value="connection-status" role="status" aria-atomic="true" tabindex="-1"></p>
+    </div>
+    <div class="form-group" data-custom-group hidden>
+      <label for="{{id}}-custom">Custom quantity (1–5,000)</label>
+      <div class="form-fields"><input type="number" id="{{id}}-custom" data-custom min="1" max="5000" step="1" value="25" required></div>
+    </div>
+    <button type="button" data-do="generate">Generate missing summaries…</button>
+    <details>
+      <summary>Replace saved summaries</summary>
+      <p class="hint">Generate new results for matching spells already in the library. A successful result replaces only that description version.</p>
+      <button type="button" data-do="overwrite">Generate replacements…</button>
     </details>
-  {{else}}
-    <p>Only GMs can access Spell Cache.</p>
-  {{/if}}
+  </fieldset>
+  <details data-job-panel hidden>
+    <summary>Older generation jobs in this browser</summary>
+    <div data-jobs></div>
+  </details>
 </section>

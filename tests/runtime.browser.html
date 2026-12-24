@@ -4,13 +4,14 @@
 <link rel="stylesheet" href="../styles/highlighter.css">
 <pre id="result">RUNNING</pre>
 <script type="module">
-import { cache, startLiveClock, onCreateMessage, onRenderMessage, processCompendium, hasProviderKey, clearCache, saveImport, onDesignationChange, initSharing, refreshSharing, refreshVisibility, isDesignatedGM, onSummaryPromptChange, summaryPrompt } from '../scripts/runtime.js';
+import { cache, startLiveClock, onCreateMessage, onRenderMessage, maintain, hasProviderKey, onDesignationChange, initSharing, refreshSharing, refreshVisibility, isDesignatedGM, onSummaryPromptChange, summaryPrompt } from '../scripts/runtime.js';
 import { spellContent as fingerprint } from '../scripts/content.js';
-import { saveToken, syncSharedCache } from '../scripts/remote.js';
-const spellContent = (item, style = summaryPrompt()) => fingerprint(item, style, settings.model, settings.reasoningEffort);
+import { worldFixture } from './world-fixture.js';
+import { scan, submit, listJobs } from '../scripts/jobs.js';
+const spellContent = fingerprint;
 import { showSummary, clearSummary, DEFAULT_SUMMARY_PROMPT, effectiveSummaryPrompt } from '../scripts/summary.js';
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
-const settings = { backend: 'local', serviceUrl: '', processHere: true, visibility: 'gm', showSummaries: true, autoRequest: true, providerUrl: 'https://example.invalid/v1/chat/completions', model: 'synthetic', reasoningEffort: '', summaryPrompt: '', summaryPromptOverride: 'legacy', concurrency: 2, retryOnce: false, requestTimeout: 60, debugLogging: false, rpm: 0, maxTokens: 0, maxCost: 0, inputPrice: 0, outputPrice: 0, maxMinutes: 0 };
+const settings = { autoRequest: true, processHere: true, visibility: 'gm', showSummaries: true, autoWorldLibrary: true, providerUrl: 'https://example.invalid/v1/chat/completions', model: 'synthetic', reasoningEffort: '', summaryPrompt: '', summaryPromptOverride: '', concurrency: 2, retryOnce: false, requestTimeout: 60, debugLogging: false, rpm: 0, maxTokens: 0, maxCost: 0, inputPrice: 0, outputPrice: 0, maxMinutes: 0 };
 globalThis.game = { world: { id: 'test-world' }, user: { isGM: true, id: 'test-gm' }, settings: { get: (_, key) => settings[key] }, packs: new Map() };
 game.user.active = true;
 game.users = Object.assign([game.user], {
@@ -67,6 +68,9 @@ try {
       DialogV2: { confirm: options => confirmCache(options) } } },
     data: { fields: { StringField: class {} } }
   };
+  const storage = worldFixture(game);
+  const saveImport = async data => { const plan = await cache.planImport(data); return (await cache.applyImport(plan)).added; };
+  const count = async () => (await cache.exportData()).entries.length;
   Object.assign(game, { release: { generation: 14 }, system: { id: 'pf2e', version: '8.7.2' } });
   const registered = new Map(), menus = new Map();
   let writes = 0;
@@ -82,105 +86,7 @@ try {
   game.user = gmUser;
   hooks.get('ready')();
   await until(isDesignatedGM);
-  assert(registered.get('summaryPrompt').config === false && registered.has('summaryPromptOverride') && !registered.has('prompt') && !registered.has('summaryMode'), 'only summary prompt registered');
-  const { CacheMenu } = await import('../scripts/menu.js');
-  const cacheMarkup = await new Promise((resolve, reject) => {
-    const request = new XMLHttpRequest();
-    request.open('GET', '../templates/cache-menu.hbs');
-    request.onload = () => resolve(request.responseText);
-    request.onerror = reject;
-    request.send();
-  });
-  const electedMarkup = cacheMarkup.split('{{else}}')[0].replace(/{{[^}]*}}/g, '') + '</section>';
-  const menu = new CacheMenu();
-  menu.element = document.createElement('section');
-  assert((await menu._prepareContext()).allowed, 'elected GM has cache menu access');
-  menu.element.innerHTML = electedMarkup;
-  document.body.append(menu.element);
-  await menu._onRender();
-  assert(!menu.element.querySelector('[data-action="clear"]').disabled, 'designated GM can clear summaries');
-  {
-    const run = (name, app = menu) => CacheMenu.DEFAULT_OPTIONS.actions[name].call(app);
-    const node = selector => menu.element.querySelector(selector);
-    const pack = 'pf2e.spells-srd';
-    const documents = Array.from({ length: 27 }, (_, i) => ({ id: `ui-${i}`, pack, type: 'spell',
-      system: { description: { value: `<p>Only ${i + 1} silver gates open.</p>` } } }));
-    let requests = 0, release, scanning;
-    const savedFetch = globalThis.fetch;
-    globalThis.fetch = async () => { requests++; throw new Error('No network in the local cache UI fixture'); };
-    game.packs.set(pack, { collection: pack, getIndex: async () => documents,
-      getDocuments: async ({ _id__in }) => {
-        await scanning;
-        return documents.filter(item => _id__in.includes(item.id));
-      } });
-    try {
-      const label = () => node('[data-action="submit"]').textContent.trim();
-      const scanStatus = () => node('[data-value="workflow"]').textContent;
-      const stage = () => node('[data-value="stage"]').textContent;
-      const notifications = [];
-      globalThis.ui = { notifications: { error: message => notifications.push(message) } };
-      const quantity = node('[data-quantity]');
-      let dialog;
-      confirmCache = async options => { dialog = options; return false; };
-      assert(node('[data-inventory]').hidden && !node('[data-action="submit"]').disabled && label() === 'Generate 25 missing summaries', 'primary generation is available before inventory');
-      assert(node('[data-job-details]').closest('fieldset').compareDocumentPosition(node('[data-quantity]')) & Node.DOCUMENT_POSITION_FOLLOWING,
-        'job state comes before generation controls');
-      scanning = new Promise(resolve => { release = resolve; });
-      const interrupted = run('submit');
-      await until(() => !node('[data-action="stopScan"]').hidden && scanStatus().includes('0 of 27'));
-      assert(stage().includes('Scanning') && node('[data-value="scan-elapsed"]').textContent === 'Elapsed: 0 sec.', 'scan shows stage, checked count and seconds');
-      await until(() => node('[data-value="scan-elapsed"]').textContent !== 'Elapsed: 0 sec.');
-      run('stopScan'); release(); await interrupted;
-      assert(node('[data-inventory]').hidden && scanStatus().includes('cancelled') && requests === 0, 'cancelled scan leaves no partial inventory or AI calls');
-      await run('submit');
-      assert(node('[data-value="inventory-eligible"]').textContent === '27' && label() === 'Generate 25 missing summaries' &&
-        dialog?.content.includes('<strong>25</strong>'), 'first Generate completes free scan and confirms the real count');
-      for (const choice of ['100', 'all', 'custom']) {
-        quantity.value = choice; quantity.dispatchEvent(new Event('change'));
-        assert(label() === `Generate ${choice === 'custom' ? '25' : '27'} missing summaries`, `generation count follows ${choice}`);
-      }
-      const limit = node('[data-limit]');
-      limit.value = '0'; limit.dispatchEvent(new Event('input'));
-      assert(node('[data-action="submit"]').disabled, 'out-of-range custom count disables generation');
-      limit.value = '3'; limit.dispatchEvent(new Event('input'));
-      await run('submit');
-      assert(dialog?.content.includes('<strong>3</strong>') && dialog.content.includes('may charge') &&
-        dialog.no.default && requests === 0 && scanStatus() === 'No job submitted; no AI requests made.', 'cost consent reuses scan and cancel never starts work');
-      const currentModel = settings.model;
-      settings.model = '';
-      quantity.dispatchEvent(new Event('change'));
-      assert(!node('[data-provider-setup]').hidden && node('[data-action="submit"]').disabled, 'cache-only local mode offers provider setup, not paid generation');
-      settings.model = currentModel;
-      quantity.dispatchEvent(new Event('change'));
-      assert(node('[data-provider-setup]').hidden, 'ready provider does not show a competing setup action');
-      confirmCache = async () => { settings.model = 'changed-during-consent'; return true; };
-      await run('submit');
-      settings.model = currentModel;
-      assert(requests === 0 && scanStatus().includes('changed before submission'), 'provider settings changed during consent cannot start stale paid work');
-      await menu._preClose();
-      await menu._onRender();
-      assert(stage().includes('Result') && scanStatus().includes('changed before submission') &&
-        node('[data-activity]').textContent.includes('Inventory scan cancelled') &&
-        node('[data-activity]').textContent.includes('No job submitted; no AI requests made'), 'outcome and history survive reopening');
-      confirmCache = async () => true;
-      const add = IDBObjectStore.prototype.add;
-      IDBObjectStore.prototype.add = function (...args) {
-        if (this.name === 'jobs') throw new Error('synthetic private storage detail');
-        return add.apply(this, args);
-      };
-      try { await run('submit'); } finally { IDBObjectStore.prototype.add = add; }
-      await menu._preClose();
-      await menu._onRender();
-      assert(stage().includes('Result') && scanStatus().includes('Browser job storage') && !scanStatus().includes('private storage') &&
-        notifications.some(message => message.includes('Browser job storage')) && node('[data-job-picker]').hidden && requests === 0,
-        'rejected local add shows safe persistent result, no paid calls or phantom job');
-    } finally {
-      globalThis.fetch = savedFetch;
-      game.packs.delete(pack);
-    }
-  }
-  await menu._preClose();
-  menu.element.remove();
+  assert(!registered.has('summaryPrompt') && registered.has('summaryPromptOverride') && !registered.has('prompt') && !registered.has('summaryMode'), 'only summary prompt registered');
   const liveFetch = globalThis.fetch;
   {
   const moduleId = 'pf2e-chat-card-clarity';
@@ -205,7 +111,7 @@ try {
   player.remove();
   game.user = gmUser;
   const oldForm = settingsForm();
-  assert(formKeys(oldForm).sort().join() === 'autoRequest,debugLogging,processHere,visibility' && oldForm.querySelectorAll('button').length === 3 && oldForm.querySelector('[data-psh-processor-status]'), 'GM sees only four settings, three menus and elected status');
+  assert(formKeys(oldForm).sort().join() === 'autoWorldLibrary,debugLogging,processHere,visibility' && oldForm.querySelectorAll('button').length === 3 && oldForm.querySelector('[data-psh-processor-status]'), 'GM sees only four settings, three menus and elected status');
 
   const phone = document.createElement('iframe');
   phone.width = 390;
@@ -338,15 +244,10 @@ try {
   assert(prompt().value === draft && settings.summaryPromptOverride === JSON.stringify(draft), 'exact multiline draft survives saving and reopen');
   ctl(win, 'reset').click(); assert(summaryPrompt() === draft, 'reset is only a draft until Save');
   await save(win); await reopen(); assert(!toggle().checked && follows(), 'saved reset follows future defaults');
-  settings.summaryPrompt = draft; settings.summaryPromptOverride = 'legacy'; await reopen();
-  assert(toggle().checked && prompt().value === draft && settings.summaryPromptOverride === 'legacy', 'legacy prompt opens without migration write');
-  ctl(win, 'reset').click(); await save(win);
-  assert(follows() && settings.summaryPrompt === draft, 'explicit reset does not reimport legacy prompt');
-
   const endpoint = field(win, 'providerUrl'), model = field(win, 'model'), key = ctl(win, 'key'), test = ctl(win, 'test');
-  const sharedHttpProvider = 'http://provider.invalid:8080/v1/chat/completions';
+  const insecureProvider = 'http://provider.invalid:8080/v1/chat/completions';
   const savedLocalUrl = settings.providerUrl;
-  set(endpoint, sharedHttpProvider);
+  set(endpoint, insecureProvider);
   ctl(win, 'save').click();
   assert(status(win).includes('HTTPS or local loopback HTTP') && settings.providerUrl === savedLocalUrl, 'browser-local editor rejects non-loopback HTTP');
   const editedEndpoint = 'https://edited.invalid/chat';
@@ -406,305 +307,15 @@ try {
   assert(settings.concurrency === 3 && !new FormData(oldForm).has(`${moduleId}.concurrency`), 'old settings form cannot overwrite limits');
   await close(win);
   oldForm.remove();
+  }
 
-  // Shared windows use a test double only: full PUT, ownership, role and stale-scope checks.
-  const server = { providerUrl: sharedHttpProvider, model: 'saved-model', reasoningEffort: '', summaryPrompt: '',
-    requestTimeout: 60, retryOnce: true, concurrency: 2, rpm: 0, maxTokens: 0, maxCost: 0, inputPrice: 0, outputPrice: 0, maxMinutes: 0 };
-  const sharedUrl = 'https://settings.invalid';
-  settings.backend = 'shared'; settings.serviceUrl = sharedUrl;
-  let admin = true, failLoad = false, getGate, startGet, putGate, startPut;
-  const requests = [];
-  globalThis.fetch = async (url, options) => {
-    const path = new URL(url).pathname, body = options.body && JSON.parse(options.body);
-    assert(new URL(url).origin === sharedUrl, 'request stays at the saved service URL');
-    requests.push([options.method, path, body]);
-    if (options.method === 'GET') {
-      startGet?.(); await getGate;
-      if (failLoad) throw new Error('synthetic network failure');
-    }
-    if (options.method === 'PUT') {
-      assert([new URL(sharedHttpProvider).origin, 'https://other-provider.invalid'].includes(new URL(body.providerUrl).origin), 'mock service enforces its provider origin allowlist');
-      startPut?.(); await putGate;
-      assert(admin && !('admin' in body) && !('hasKey' in body) && Object.keys(server).every(key => key in body), 'full allowlisted projection without metadata');
-      for (const name of Object.keys(server)) server[name] = body[name];
-    }
-    return Response.json(path === '/v1/test' ? {} : { ...server, admin, hasKey: true, notASetting: 'drop' });
-  };
-  const noToken = await open();
-  assert(status(noToken).includes('Open Spell Cache') && ctl(noToken, 'save').disabled && requests.length === 0, 'missing token is explained without a request');
-  await close(noToken); saveToken(sharedUrl, 'synthetic-admin-token');
-  failLoad = true;
-  const offline = await open('limits');
-  assert(status(offline).includes('Local network access') && ctl(offline, 'save').disabled, 'network failure gives inline recovery guidance');
-  await close(offline); failLoad = false;
-  admin = false;
-  const readOnly = await open();
-  assert(field(readOnly, 'model').value === server.model && field(readOnly, 'model').matches(':disabled') && ctl(readOnly, 'test').disabled && status(readOnly).includes('read-only'), 'use-only token loads values read-only');
-  await close(readOnly); admin = true;
-  const provider = await open(), limits = await open('limits');
-  assert(ctl(provider, 'scope').textContent.includes('affects all connected campaigns') && ctl(provider, 'test').textContent === 'Test saved provider' && !requests.some(([method]) => method !== 'GET'), 'shared scope clear and opening only loads settings');
-  const sharedEndpoint = field(provider, 'providerUrl');
-  assert(provider.form.querySelector(`#${sharedEndpoint.getAttribute('aria-describedby')}`)?.textContent.includes('HTTP is unencrypted'), 'shared editor warns about unencrypted HTTP');
-  for (const [url, message] of [
-    ['ftp://provider.invalid/chat', 'HTTP or HTTPS'],
-    ['http://user@provider.invalid/chat', 'credentials or a fragment'],
-    ['http://@provider.invalid/chat', 'credentials or a fragment'],
-    [`${sharedHttpProvider}#`, 'credentials or a fragment'],
-    ['http:///chat', 'valid provider URL']
-  ]) {
-    const before = requests.length;
-    set(sharedEndpoint, url);
-    ctl(provider, 'save').click();
-    assert(status(provider).includes(message) && requests.length === before, `shared editor rejects ${url} before contacting service`);
-  }
-  set(sharedEndpoint, sharedHttpProvider);
-  set(field(provider, 'model'), 'new-model'); set(field(limits, 'concurrency'), 8);
-  ctl(provider, 'test').click(); await until(() => !ctl(provider, 'test').disabled);
-  assert(requests.at(-1)[1] === '/v1/test' && !Object.keys(requests.at(-1)[2]).length, 'shared test sends no draft');
-  // Keep the first PUT pending while the other window attempts to save.
-  let releasePut;
-  putGate = new Promise(resolve => { releasePut = resolve; });
-  const blocked = new Promise(resolve => { startPut = resolve; });
-  ctl(provider, 'save').click(); await blocked;
-  ctl(limits, 'save').click(); assert(status(limits).includes('in progress'), 'overlapping saves cannot start a second merge');
-  releasePut(); await until(() => status(provider).startsWith('Saved'));
-  assert(server.providerUrl === sharedHttpProvider && server.model === 'new-model', 'shared model-only save preserves the existing allowlisted HTTP URL');
-  await save(limits);
-  assert(server.model === 'new-model' && server.concurrency === 8 && !requests.at(-1)[2].notASetting && settings.model === '', 'shared merges preserve other window settings without changing local ones');
-  set(ctl(provider, 'key'), 'unbound-key'); set(field(provider, 'providerUrl'), 'https://other-provider.invalid/chat');
-  await save(provider);
-  assert(!requests.at(-1)[2].key, 'shared draft API key never transfers on URL edit');
-  const putCount = () => requests.filter(([method]) => method === 'PUT').length;
-  const beforeStale = putCount();
-  admin = false; ctl(limits, 'save').click(); await until(() => status(limits).includes('read-only'));
-  assert(putCount() === beforeStale, 'fresh read checks admin before PUT');
-  admin = true;
-  await close(provider); await close(limits);
-  for (const [name, change, restore] of [
-    ['service URL', () => { settings.serviceUrl = 'https://different.invalid'; registered.get('serviceUrl').onChange(); }, () => { settings.serviceUrl = sharedUrl; }],
-    ['backend, changed and reverted', () => {
-      settings.backend = 'local'; registered.get('backend').onChange();
-      settings.backend = 'shared'; registered.get('backend').onChange();
-    }, () => {}],
-    ['identity', () => { game.user = { ...gmUser, id: 'other-gm' }; }, () => { game.user = gmUser; }],
-    ['role', () => { gmUser.isGM = false; hooks.get('updateUser')(gmUser, { role: 1 }); }, () => { gmUser.isGM = true; }]
-  ]) {
-    const stale = await open();
-    let releaseGet;
-    getGate = new Promise(resolve => { releaseGet = resolve; });
-    let started = false;
-    startGet = () => { started = true; };
-    ctl(stale, 'save').click();
-    await until(() => started).catch(() => { throw new Error(`${name}: ${status(stale)}`); });
-    change(); releaseGet();
-    await until(() => status(stale).includes('Close and reopen'));
-    assert(putCount() === beforeStale && ctl(stale, 'save').disabled, `changing ${name} during GET prevents stale PUT`);
-    await close(stale); restore();
-    getGate = startGet = undefined;
-  }
-  globalThis.fetch = liveFetch;
-  settings.backend = 'local'; settings.serviceUrl = ''; saveToken(sharedUrl, '', true);
-  }
-  // Spell Cache owns location and credentials, even before processor opt-in.
-  {
-    const shipped = document.createElement('template');
-    shipped.innerHTML = electedMarkup;
-    const panel = shipped.content.querySelector('[data-cache-settings]');
-    const content = shipped.content.querySelector('.psh-cache-content');
-    assert(content.matches('section.standard-form') && panel.closest('.standard-form') === content &&
-      [...content.querySelectorAll('button')].every(button => button.type === 'button' && button.closest('.form-footer')),
-      'shipped cache panel uses native standard-form and non-submit footer actions');
-    assert(![...document.styleSheets[0].cssRules].some(rule => /\bcanvas(?:text)?\b/i.test(rule.cssText)),
-      'module CSS does not override native theme with Canvas or CanvasText');
-    const frame = document.createElement('iframe');
-    frame.style.cssText = 'display:block;width:320px;height:680px;border:0';
-    const loaded = new Promise(resolve => frame.addEventListener('load', resolve, { once: true }));
-    frame.srcdoc = `<link rel="stylesheet" href="${new URL('../styles/highlighter.css', location.href)}">
-      <style>
-        html, body { margin: 0; color: inherit; font: 14px system-ui; }
-        .application { position: absolute; inset: 0 auto auto 4px; width: 480px; height: 660px; background: inherit; color: inherit; }
-        .window-content { height: 100%; padding: 8px; }
-        .standard-form, .form-group, fieldset { display: flex; flex-direction: column; gap: 8px; }
-        .form-footer { display: flex; gap: 8px; }
-        .form-footer button { flex: 1; }
-        fieldset { margin: 0; }
-        input, button, select { font: inherit; }
-      </style><div class="application psh-cache-menu"><div class="window-content">${electedMarkup}</div></div>`;
-    document.body.append(frame);
-    await loaded;
-    const frameDoc = frame.contentDocument, win = frame.contentWindow;
-    const windowContent = frameDoc.querySelector('.window-content');
-    for (const element of frameDoc.querySelectorAll('[data-cache-controls], [data-job-details], [data-inventory], [data-quantity-controls], [data-custom], [data-shared-connection]')) element.hidden = false;
-    for (const detail of frameDoc.querySelectorAll('details')) detail.open = true;
-    frameDoc.querySelector('[data-value="provider-status"]').textContent = 'Cache only. Configure the AI provider on the shared server to enable generation.';
-    frameDoc.querySelector('[data-value="reason"]').textContent = 'Processing permission or settings changed. Resume explicitly.';
-    frameDoc.querySelector('[data-value="scan"]').textContent = 'Counts from the last completed scan. Rescan to check for changes.';
-    for (const width of [320, 390, 1280]) {
-      frame.style.width = `${width}px`;
-      for (const [scheme, fg, bg] of [['light', '#181818', '#f5f5f5'], ['dark', '#eee', '#202020']]) {
-        Object.assign(frameDoc.body.style, { colorScheme: scheme, color: fg, backgroundColor: bg });
-        assert(win.innerWidth === width && windowContent.scrollWidth <= windowContent.clientWidth + 1 &&
-          windowContent.scrollHeight > windowContent.clientHeight, `expanded cache tools fit and scroll at ${width}px in ${scheme}`);
-        const controls = [...windowContent.querySelectorAll('button, select, input, summary')].filter(el => el.getBoundingClientRect().height);
-        assert(controls.every(el => el.getBoundingClientRect().right <= windowContent.getBoundingClientRect().right &&
-          (width > 700 || el.getBoundingClientRect().height >= 44)), `cache controls fit and meet mobile target size at ${width}px in ${scheme}`);
-        const summary = frameDoc.querySelector('[data-cache-settings] > summary');
-        summary.focus();
-        assert(frameDoc.activeElement === summary && win.getComputedStyle(summary).outlineStyle === 'solid', `cache tools have keyboard focus at ${width}px in ${scheme}`);
-      }
-    }
-    frame.remove();
-    const saved = { backend: settings.backend, serviceUrl: settings.serviceUrl, processHere: settings.processHere };
-    const slot = `pf2e-chat-card-clarity.serviceToken.${JSON.stringify([game.world.id, gmUser.id])}`;
-    const savedToken = localStorage.getItem(slot);
-    const base = 'https://spell-cache.invalid', secret = 'synthetic-cache-token';
-    const before = writes, requests = [];
-    const restoreLocation = values => {
-      Object.assign(settings, values);
-      registered.get('serviceUrl').onChange(); // Both location settings share this hook.
-    };
-    let app;
-    const open = async (workflow = false) => {
-      app = new CacheMenu();
-      app.element = document.createElement('section');
-      if (workflow) app.element.innerHTML = electedMarkup;
-      else app.element.append(panel.cloneNode(true));
-      document.body.append(app.element);
-      await app._onRender();
-    };
-    const close = async () => { await app._preClose(); app.element.remove(); };
-    const node = selector => app.element.querySelector(selector);
-    const set = (selector, value) => {
-      const control = node(selector);
-      control.value = value;
-      control.dispatchEvent(new Event('change', { bubbles: true }));
-    };
-    const action = name => CacheMenu.DEFAULT_OPTIONS.actions[name].call(app, new Event('click'), node(`[data-action="${name}"]`));
-    const status = () => node('[data-value="connection-status"]').textContent;
-    const backend = '[data-field="backend"]', url = '[data-field="serviceUrl"]', token = '#psh-service-token';
-    const test = () => action('testConnection'), save = () => action('saveConnection');
-    const unchanged = () => writes === before && settings.backend === 'local' && settings.serviceUrl === '' && !localStorage.getItem(slot);
-    try {
-      globalThis.fetch = async (url, options) => {
-        requests.push([url, options.method, options.headers.Authorization]);
-        return Response.json({ admin: true });
-      };
-      localStorage.removeItem(slot);
-      restoreLocation({ backend: 'local', serviceUrl: '', processHere: false });
-      await open();
-      const context = await app._prepareContext();
-      assert(context.gm && !context.allowed && !node('[data-cache-settings]').hidden && node(backend).value === 'local', 'GM can configure Spell Cache before opt-in');
-      set(backend, 'shared');
-      assert(!node('[data-shared-connection]').hidden && unchanged() && !requests.length, 'selecting shared only changes the draft');
-      set(url, `${base}/v1`);
-      await save();
-      assert(status().includes('Enter a base URL') && unchanged() && !requests.length, 'invalid shared URL cannot save or make requests');
-      set(url, base); set(token, secret);
-      await test();
-      assert(status().includes('Connection successful') && unchanged() && requests.length === 1, 'testing shared access does not save settings or token');
-      await save();
-      assert(status().includes('Cache settings saved') && writes === before + 2 && settings.backend === 'shared' && settings.serviceUrl === base, 'explicit save applies the shared location');
-      await close(); await open();
-      assert(node(backend).value === 'shared' && node(url).value === base && !node(token).value && !app.element.innerHTML.includes(secret), 'reopen shows saved location without echoing token');
-      await test();
-      assert(status().includes('Connection successful') && writes === before + 2, 'reopened test uses saved token without writing settings');
-      set(backend, 'local'); await save();
-      assert(writes === before + 3 && settings.backend === 'local' && settings.serviceUrl === base && JSON.parse(localStorage.getItem(slot))?.token === secret, 'saving local retains the shared URL and token');
-      set(backend, 'shared'); set(url, 'https://denied.invalid'); set(token, 'denied-token');
-      game.user = { ...gmUser, isGM: false };
-      await save(); await test();
-      assert(!(await app._prepareContext()).gm && writes === before + 3 && settings.backend === 'local' && settings.serviceUrl === base && JSON.parse(localStorage.getItem(slot))?.token === secret, 'non-GM cannot apply a previously open GM draft');
-      const access = [`${base}/v1/settings`, 'GET', `Bearer ${secret}`];
-      assert(JSON.stringify(requests) === JSON.stringify([access, access]), 'only draft and saved token access checks run, no AI requests');
-      await close();
-      game.user = gmUser;
-      restoreLocation({ backend: 'shared', serviceUrl: base, processHere: true });
-      refreshSharing(); await until(isDesignatedGM);
-      const pack = 'pf2e.spells-srd';
-      const spell = { id: 'migration-example', pack, type: 'spell', system: { description: { value: '<p>Three silver gates open.</p>' } } };
-      const spellFingerprint = await fingerprint(spell);
-      game.packs.set(pack, { collection: pack, getIndex: async () => [spell], getDocuments: async () => [spell] });
-      let sharedHit = false, admin = true, ready = false, offline = false, accepted;
-      const posted = [];
-      globalThis.fetch = async (endpoint, { method, body }) => {
-        if (offline) throw new TypeError('synthetic offline');
-        const path = new URL(endpoint).pathname;
-        assert(method === 'GET' || path === '/v1/lookup' || (ready && path === '/v1/jobs'), 'migration preview never uploads');
-        switch (path) {
-          case '/v1/status': return Response.json({ admin, ready, providerReason: ready ? '' : 'prices', total: +sharedHit });
-          case '/v1/jobs': {
-            if (method === 'GET') return Response.json({ jobs: accepted ? [accepted] : [] });
-            posted.push(JSON.parse(body).id);
-            accepted = { id: posted.at(-1), kind: 'bulk', force: false, state: 'pending', total: 1, pending: 1, completed: 0, skipped: 0, failed: 0, uncertain: 0, usageKnown: true, inputTokens: 0, outputTokens: 0, elapsedMs: 0, cost: 0 };
-            offline = true;
-            throw new TypeError('synthetic lost receipt');
-          }
-          case '/v1/lookup': return Response.json({ hits: sharedHit ? [spellFingerprint.hash] : [] });
-          case '/v1/changes': return Response.json({ cursor: 'synthetic', more: false, reset: true, entries: [] });
-          default: throw new Error('Unexpected migration preview request');
-        }
-      };
-      try {
-        await open(true);
-        const merge = () => node('[data-merge-local]');
-        node('[data-cache-tools]').open = true;
-        assert(merge().hidden && !node('[data-provider-setup]').hidden && !node('[data-action="configureLimits"]').hidden, 'shared admin gets actionable price setup but no unproven migration');
-        await cache.put(spellFingerprint.hash, spellFingerprint.sections, { original: true });
-        await action('process');
-        await until(() => !merge().hidden);
-        sharedHit = true;
-        await action('process');
-        assert(merge().hidden, 'merge is hidden when shared cache already has the eligible local entry');
-        admin = false;
-        await until(() => !node('[data-action="refresh"]').disabled);
-        await action('refresh');
-        assert(merge().hidden && node('[data-provider-setup]').hidden && node('[data-action="clear"]').hidden &&
-          node('[data-value="provider-status"]').textContent.includes('Ask the shared server admin'),
-          'shared use-only flow exposes no migration, provider setup, or inactive local clear');
-        sharedHit = false; ready = true;
-        await action('refresh');
-        confirmCache = async () => true;
-        await action('submit');
-        assert(posted.length === 1, 'approved shared submission lost its response');
-        offline = true;
-        await close(); await open(true);
-        const workflow = () => node('[data-value="workflow"]').textContent;
-        assert(workflow().includes('receipt unconfirmed') && node('[data-value="job-refresh"]').textContent.includes('Could not refresh') &&
-          node('[data-job-picker]').hidden && !app.element.textContent.includes('synthetic lost receipt'), 'offline reopen preserves uncertainty without claiming an empty job list');
-        offline = false;
-        await action('refresh');
-        assert(workflow().includes('Job queued') && posted.length === 1, 'refresh reconciles the accepted job without another POST');
-        Object.assign(accepted, { state: 'running', total: 4, pending: 3, completed: 1, elapsedMs: 4000, costKnown: true, cost: 0.01 });
-        await action('refresh');
-        const eta = () => node('[data-value="eta"]').textContent;
-        assert(eta().includes('12 sec') && eta().includes('$0.0300'), 'running job estimates time and cost from completed work');
-        accepted.costKnown = false;
-        await action('refresh');
-        assert(!eta().includes('cost remaining'), 'incomplete pricing suppresses projection');
-        const notices = [];
-        globalThis.ui.notifications.error = message => notices.push(message);
-        Object.assign(accepted, { state: 'failed', pending: 0, failed: 3, reason: 'synthetic private detail', failures: [{ reason: 'Provider denied access. Check API key and model permissions.' }] });
-        await action('refresh');
-        await action('refresh');
-        assert(workflow().includes('Job failed') && notices.length === 1 && !app.element.textContent.includes('synthetic private detail') &&
-          node('[data-failures]').textContent.includes('Check API key and model permissions'), 'job failure notifies once and shows only safe details');
-      } finally { game.packs.delete(pack); }
-    } finally {
-      if (app) await close();
-      game.user = gmUser;
-      if (savedToken === null) localStorage.removeItem(slot); else localStorage.setItem(slot, savedToken);
-      restoreLocation(saved);
-      globalThis.fetch = liveFetch;
-      writes = before;
-    }
-  }
   settings.processHere = true;
   settings.model = 'synthetic';
   settings.reasoningEffort = '';
   settings.providerUrl = 'https://example.invalid/v1/chat/completions';
   refreshSharing();
   await until(isDesignatedGM);
-  await cache.clear();
+  storage.reset(); cache.invalidate();
   startLiveClock();
   const text = 'Only silver doors are permitted to open.';
   const conciseText = 'silver doors only; open.';
@@ -718,10 +329,10 @@ try {
   onRenderMessage(recentHistory, card(text));
   await pause();
   assert(calls === 0, 'recent timestamp alone does not request');
-  settings.autoRequest = false;
+  delete settings.autoWorldLibrary;
   const offlineCast = msg('opt-out', text);
   onCreateMessage(offlineCast);
-  settings.autoRequest = true;
+  settings.autoWorldLibrary = true;
   onRenderMessage(offlineCast, card(text));
   await pause();
   assert(calls === 0, 'enabling auto-request after creation never sends opt-out casts');
@@ -749,7 +360,7 @@ try {
     onCreateMessage(other); onRenderMessage(other, deniedRoot);
     await pause();
     assert(!deniedRoot.querySelector('.psh-reprocess') && !marked(deniedRoot), 'unauthorized card lacks summary actions');
-    for (const action of [processCompendium, clearCache, () => saveImport({ version: 4, entries: [] })]) {
+    for (const action of [() => maintain(() => {})]) {
       let denied = false;
       try { await action(); } catch (error) { denied = /elected processing GM/.test(error.message); }
       assert(denied, 'unauthorized cache operations rejected');
@@ -774,7 +385,7 @@ try {
   onCreateMessage(noProvider); onRenderMessage(noProvider, noProviderRoot);
   await pause();
   assert(!importedRoot.querySelector('.psh-reprocess') && !noProviderRoot.querySelector('.psh-reprocess') && !marked(noProviderRoot) && calls === 0, 'cache-only GM displays import, never offers paid actions or requests on live miss');
-  await clearCache();
+  storage.reset(); cache.invalidate();
   importedRoot.remove(); noProviderRoot.remove();
   settings.model = 'synthetic'; refreshSharing();
   // A viewer with no processor/result stays entirely on the native card, including detached renders.
@@ -828,7 +439,7 @@ try {
   assert(calls === 1 && marked(first) === conciseText && marked(second) === conciseText, 'both creation orders, one hash request; pinning identical style does not cancel');
   settings.summaryPromptOverride = ''; onSummaryPromptChange();
   assert(marked(first) === conciseText, 'following identical default does not clear rendered summary');
-  settings.autoRequest = false;
+  settings.autoWorldLibrary = false;
   const delayedHistory = card(text, false);
   onRenderMessage(old, delayedHistory);
   await new Promise(resolve => setTimeout(resolve, 90));
@@ -837,7 +448,7 @@ try {
   onRenderMessage(old, delayedHistory);
   await until(() => marked(delayedHistory));
   assert(calls === 1 && marked(delayedHistory) === conciseText, 'cached history in collapsed tab is offline');
-  settings.autoRequest = true;
+  settings.autoWorldLibrary = true;
   const detached = msg('detached', 'Only unattached doors open.');
   const detachedCard = card('Only unattached doors open.', false);
   onCreateMessage(detached); onRenderMessage(detached, detachedCard);
@@ -853,60 +464,21 @@ try {
   onRenderMessage(a, card('Only gold doors open.'));
   await pause();
   assert(calls === 1, 'editing a new message does not request');
-  const more = item('Only glass doors open.');
-  const documents = new Map([['a', item(text)], ['b', more]]);
-  game.packs.set('pf2e.spells-srd', { getIndex: async () => [...documents.keys()].map(_id => ({ _id })), getDocument: async id => documents.get(id) });
-  const completed = await processCompendium();
-  assert(completed.completed === 1 && completed.skipped === 1 && completed.pending === 0 && calls === 2, 'incremental bulk');
-  fail = true;
-  settings.retryOnce = true;
-  const forced = await processCompendium({ force: true });
-  settings.retryOnce = false;
-  assert(forced.failed === 2 && calls === 4 && forced.lastFailure.includes('HTTP 503'), 'force failure counted and never retried');
-  const original = await spellContent(more);
-  assert((await cache.get(original.hash, original.sections))?.sections[0].bullets[0] === original.text, 'force failure preserves cache');
-  fail = false;
-  settings.concurrency = 1;
-  const controller = new AbortController();
-  const partial = await processCompendium({ force: true, signal: controller.signal, onProgress: p => { if (p.completed === 1) controller.abort(); } });
-  assert(partial.completed === 1 && partial.pending === 1 && calls === 5, 'cancel leaves unfinished work pending');
-  const resumed = await processCompendium({ force: true });
-  assert(resumed.completed === 1 && resumed.skipped === 1 && calls === 6, 'force rerun resumes within session');
-  for (let i = 0; i < 20; i++) documents.set(`extra-${i}`, item(`Only door ${i} opens.`));
-  settings.concurrency = 2;
-  for (const status of [401, 403]) {
-    authStatus = status;
-    const before = calls;
-    const denied = await processCompendium();
-    assert(denied.authFailed && denied.failed === 1 && denied.pending > 0 && calls - before <= 2, 'auth failure stops bulk promptly');
-  }
-  // A designation change during requests must prevent writes and further work.
-  authStatus = 0;
-  settings.concurrency = 1;
-  let releaseRequest;
-  const pendingRequest = new Promise(resolve => { releaseRequest = resolve; });
-  globalThis.fetch = async (...args) => {
-    const response = await liveFetch(...args);
-    await pendingRequest;
-    return response;
+  const documents = new Map();
+  game.packs.set('pf2e.spells-srd', {
+    getIndex: async () => [...documents.keys()].map(_id => ({ _id })),
+    getDocument: async id => documents.has(id) ? { ...documents.get(id), id } : null,
+    getDocuments: async ({ _id__in }) => _id__in.map(id => ({ ...documents.get(id), id })),
+  });
+  const processCompendium = async ({ force = false } = {}) => {
+    const inventory = await scan();
+    if (!inventory.missing && !force) return { completed: 0, skipped: inventory.cached };
+    const { id } = await submit(inventory, { force });
+    let job;
+    await until(async () => { job = (await listJobs()).find(row => row.id === id); return job?.state === 'completed'; });
+    return { ...job, skipped: job.skipped + (force ? 0 : inventory.cached) };
   };
-  const before = calls, count = await cache.count();
-  const running = processCompendium();
-  await until(() => calls > before);
-  settings.processHere = false;
-  refreshSharing();
-  await until(() => !isDesignatedGM());
-  assert(!marked(first) && !marked(second), 'losing designation removes existing summaries');
-  releaseRequest();
-  await running;
-  assert(calls === before + 1 && await cache.count() === count, 'losing designation stops bulk requests and prevents late cache writes');
-  globalThis.fetch = liveFetch;
-  settings.processHere = true;
-  refreshSharing();
-  await until(isDesignatedGM);
-  assert(await saveImport({ version: 4, entries: [] }) === 0, 'designated GM can import');
-  await clearCache();
-  assert(await cache.count() === 0, 'designated GM can clear cache');
+  storage.reset(); cache.invalidate();
   // Same item in compendium and live chat, with card-specific enriched controls.
   const raw = 'Only allies are permitted to pass through the barrier. Use @UUID[Compendium.pf2e.Item.Test]{Target}, @Check[reflex|dc:15]{Save}, @Damage[2d6[fire]]{Fire}, @Template[cone|distance:15]{Cone}, [[/r 1d6]]{Roll}, <span class="action-glyph">A</span> and <a href="/rules">Rule</a>.';
   const enriched = 'Only allies are permitted to pass through the barrier. Use <a class="content-link" data-uuid="Compendium.pf2e.Item.Test">Target</a>, <a class="inline-check" data-pf2-check="reflex">Save</a>, <a class="inline-roll" data-damage-roll="fire">Fire</a>, <a data-pf2-effect-area="cone">Cone</a>, <a class="inline-roll" data-roll="1d6">Roll</a>, <span class="action-glyph">A</span> and <a href="/rules">Rule</a>.';
@@ -942,7 +514,7 @@ try {
   const deniedMessage = msg('non-designated-summary', raw);
   onCreateMessage(deniedMessage); onRenderMessage(deniedMessage, deniedSummary);
   await pause();
-  assert(deniedSummary.innerHTML === deniedHTML && calls === beforeSummary + 1, 'non-designated GM cannot request or display summaries');
+  assert(marked(deniedSummary) && !deniedSummary.querySelector('.psh-reprocess') && calls === beforeSummary + 1, 'non-designated GM can read world summaries without paid actions');
   deniedSummary.remove();
   settings.processHere = true;
   refreshSharing();
@@ -1054,12 +626,13 @@ try {
   assert(calls === beforeSummary + 3, 'fresh untagged spell requests through render hook with messageData');
   const exported = await cache.exportData();
   assert(exported.version === 4 && exported.entries.length === 2 && !JSON.stringify(exported).includes('<'), 'export contains summaries and token IDs only');
-  await clearCache();
-  assert(await cache.count() === 0, 'clear summaries');
-  assert(await saveImport(exported) === 2 && await cache.count() === 2, 'summary import roundtrip');
+  storage.reset(); cache.invalidate();
+  assert(await count() === 0, 'clear summaries');
+  assert(await saveImport(exported) === 2 && await count() === 2, 'summary import roundtrip');
   settings.processHere = false; refreshSharing();
   await until(() => !isDesignatedGM());
-  assert(section.innerHTML === originalHTML && originalNodes.every((node, i) => section.childNodes[i] === node), 'designation cleanup restores exact original');
+  await until(() => marked(root));
+  assert(!root.querySelector('.psh-reprocess'), 'GM still reads persisted summaries after losing designation');
   nodes[1].click(); assert(clicks.get(nodes[1]) === 2, 'cleanup preserves roll listener');
   settings.processHere = true; refreshSharing();
   await until(isDesignatedGM);
@@ -1086,7 +659,7 @@ try {
   globalThis.fetch = summaryFetch;
   settings.processHere = true; refreshSharing();
   await until(isDesignatedGM);
-  settings.autoRequest = false;
+  settings.autoWorldLibrary = false;
   documents.set('plain', plain.item);
   const beforeEdit = calls;
   const originalPlain = await spellContent(plain.item);
@@ -1104,7 +677,7 @@ try {
   onCreateMessage(offline); onRenderMessage(offline, offlineRoot);
   await pause();
   assert(originalCardHTML(offlineRoot) === offlineHTML && calls === beforeEdit + 1 && await cache.get(markupEdit.hash, markupEdit.sections) === null, 'changed spell has no stale summary or request with auto-request off');
-  settings.autoRequest = true;
+  settings.autoWorldLibrary = true;
   output = ['Barrier: Allies only; 2 rounds.'];
   const recast = msg('edited-recast', '', { item: plain.item }), recastRoot = makeCard(editedHTML);
   onCreateMessage(recast); onRenderMessage(recast, recastRoot);
@@ -1118,11 +691,11 @@ try {
   // Prompt changes retain existing content until intentional regeneration.
   const style = 'Custom style\nUse fragments';
   const custom = await spellContent(plain.item, style);
-  assert(custom.hash === markupEdit.hash && custom.legacyHash !== markupEdit.legacyHash, 'style changes legacy identity only');
+  assert(custom.hash === markupEdit.hash, 'style does not change description identity');
   assert((await spellContent(plain.item, ' ')).hash === markupEdit.hash, 'blank uses default identity');
   const beforeStyle = calls;
   settings.summaryPrompt = style;
-  settings.summaryPromptOverride = 'legacy'; onSummaryPromptChange();
+  settings.summaryPromptOverride = JSON.stringify(style); onSummaryPromptChange();
   onRenderMessage(plain, unchangedRoot); await until(() => marked(unchangedRoot));
   assert(calls === beforeStyle && marked(unchangedRoot) === output[0] && (await cache.get(custom.hash, custom.sections))?.sections[0].bullets[0] === output[0], 'saving style keeps history summary without spending');
   documents.clear(); documents.set('plain', plain.item);
@@ -1265,7 +838,7 @@ try {
   assert(attempts === 1 && !warnings.some(w => w.includes('Stale retry')), 'hidden cast during backoff never retries or warns');
 
   // A single visible history card can explicitly refresh even with auto-request off.
-  settings.autoRequest = false;
+  settings.autoWorldLibrary = false;
   settings.debugLogging = true;
   settings.reasoningEffort = 'high';
   registered.get('reasoningEffort').onChange();
@@ -1358,11 +931,10 @@ try {
   staleButton.click();
   await until(() => manualCalls === 4);
   assert(staleButton.disabled && staleButton.textContent === 'Reprocessing spell…' && manualCalls === 4, 'manual pending action disabled');
-  await clearCache().then(() => { throw new Error('maintenance overlapped manual request'); }, () => {});
-  await processCompendium().then(() => { throw new Error('bulk overlapped manual request'); }, () => {});
+  await maintain(() => {}).then(() => { throw new Error('maintenance overlapped manual request'); }, () => {});
   settings.model = 'synthetic/second'; registered.get('model').onChange();
   const otherModel = await spellContent(manualMessage.item);
-  assert(otherModel.hash === otherEffort.hash && otherModel.legacyHash !== otherEffort.legacyHash, 'model changes legacy identity only');
+  assert(otherModel.hash === otherEffort.hash, 'model does not change description identity');
   releaseManual(); manualGate = undefined;
   await until(isDesignatedGM);
   await until(() => {
@@ -1410,7 +982,7 @@ try {
   const bulkContent = await spellContent(manualMessage.item);
   assert((await processCompendium()).skipped === 1 && manualCalls === 5 && (await cache.get(bulkContent.hash, bulkContent.sections))?.original, 'bulk keeps cached result after effort change');
   assert((await processCompendium({ force: true })).completed === 1 && manualCalls === 6 && manualBodies[5].reasoning_effort === 'max', 'force run uses saved effort');
-  settings.autoRequest = true;
+  settings.autoWorldLibrary = true;
   settings.retryOnce = true;
   const liveEffort = msg('effort-retry', 'Only the chosen creatures can enter the magical barrier during this encounter.');
   game.messages.set(liveEffort.id, liveEffort);
@@ -1441,7 +1013,7 @@ try {
   assert(liveAttempts === 3 && await cache.get(lateContent.hash, lateContent.sections) === null && !marked(lateRoot), 'effort change cancels in-flight live without write or retry');
   console.debug = originalDebug;
   // Real delayed synthetic live request: early click, other history and matching hash.
-  settings.autoRequest = true;
+  settings.autoWorldLibrary = true;
   settings.retryOnce = false;
   const slowText = 'Only creatures bearing the silver insignia may enter the vault during this encounter.';
   const slow = msg('slow-live', slowText), same = msg('slow-history', slowText, { timestamp: Date.now() - 300_000 });
@@ -1493,20 +1065,6 @@ try {
   onRenderMessage(slow, slowRoot);
   await until(() => !action(slowRoot).disabled);
   assert(action(slowRoot).textContent === 'Retry summary' && slowCalls === 1, 'failed live rerender preserves manual retry');
-  // Compendium blocks manual refresh even for history cache hits; restore after cancellation.
-  let releaseIndex;
-  const indexGate = new Promise(resolve => { releaseIndex = resolve; });
-  const pack = game.packs.get('pf2e.spells-srd'), getIndex = pack.getIndex;
-  pack.getIndex = async () => { await indexGate; return []; };
-  const cancelBulk = new AbortController();
-  const runningBulk = processCompendium({ signal: cancelBulk.signal });
-  assert(action(differentRoot).disabled && action(differentRoot).textContent === 'Waiting for compendium processing…', 'bulk gate reflected immediately');
-  const detachedHistory = makeCard(manualText); detachedHistory.remove();
-  onRenderMessage(different, detachedHistory);
-  await pause();
-  cancelBulk.abort(); releaseIndex(); await runningBulk;
-  pack.getIndex = getIndex;
-  assert(!action(differentRoot).disabled && action(differentRoot).textContent === 'Reprocess spell' && !action(detachedHistory).disabled, 'bulk cancellation restores connected and detached actions');
   // A live cast can start while confirmation is open; the post-confirm guard must recheck.
   let answerRace, releaseRace;
   answer = new Promise(resolve => { answerRace = resolve; });
@@ -1553,7 +1111,7 @@ try {
   onCreateMessage(resetLive); onRenderMessage(resetLive, resetLiveRoot);
   await until(() => !action(resetLiveRoot).disabled);
   assert(slowCalls === 3 && (await cache.get((await spellContent(resetLive.item)).hash, (await spellContent(resetLive.item)).sections))?.original, 'effort change keeps cached original on live recast');
-  await clearCache();
+  storage.reset(); cache.invalidate();
   const uncached = msg('reset-uncached', slowText);
   game.messages.set(uncached.id, uncached);
   onCreateMessage(uncached); onRenderMessage(uncached, resetLiveRoot);
@@ -1561,125 +1119,6 @@ try {
   assert([slowRoot, sameRoot, resetLiveRoot].every(root => action(root).disabled && action(root).textContent === 'Summarizing spell…'), 'existing matching cards show summarizing after explicit cache clear');
   releaseReset();
   await until(() => !action(resetLiveRoot).disabled && !action(sameRoot).disabled);
-  // Shared reads and spending use only verified public SRD descriptions, never local AI settings.
-  const serviceUrl = 'http://127.0.0.1:17703';
-  Object.assign(settings, { backend: 'shared', serviceUrl, autoRequest: true });
-  saveToken(serviceUrl, 'synthetic-use-token-for-runtime-tests');
-  const publicText = 'Only allies bearing a silver insignia may pass through the otherwise impassable gate.';
-  const publicItem = item(publicText);
-  publicItem.uuid = 'Compendium.pf2e.spells-srd.Item.PublicSpell';
-  publicItem.name = 'Public spell';
-  const publicContent = await fingerprint(publicItem);
-  const publicSummary = { sections: [{ id: 0, bullets: ['Silver insignia allies only.'] }] };
-  documents.clear(); documents.set('PublicSpell', publicItem);
-  const network = [], submissions = [];
-  let sharedSummary = null, lookupStatus = 404, epoch = 1;
-  const reads = () => network.filter(url => new URL(url).pathname.startsWith('/v1/cache/')).length;
-  const job = body => ({ id: body.id, kind: body.kind, force: body.force, state: 'completed', total: 1, pending: 0, skipped: 0, failed: 0, completed: 1, uncertain: 0, inputTokens: 0, outputTokens: 0, usageKnown: false, cost: 0, elapsedMs: 0, reason: '', failures: [] });
-  globalThis.fetch = async (url, options = {}) => {
-    const endpoint = new URL(url);
-    network.push(endpoint.href);
-    assert(endpoint.origin === serviceUrl, 'shared never falls back to browser provider');
-    if (endpoint.pathname === '/v1/status') return Response.json({ ready: true, admin: true, total: Number(Boolean(sharedSummary)) });
-    if (endpoint.pathname === '/v1/changes') {
-      const cursor = `fixture.${epoch}.${submissions.length}`;
-      const previous = endpoint.searchParams.get('cursor');
-      const rows = previous !== cursor && sharedSummary ? [{ hash: publicContent.hash, summary: sharedSummary }] : [];
-      return Response.json({ cursor, more: false, reset: !previous, entries: rows });
-    }
-    if (endpoint.pathname === `/v1/cache/${publicContent.hash}` || decodeURIComponent(endpoint.pathname) === `/v1/cache/${publicContent.hash}`) {
-      return sharedSummary ? Response.json({ hash: publicContent.hash, summary: sharedSummary }) : Response.json({ error: 'synthetic lookup failure' }, { status: lookupStatus });
-    }
-    if (endpoint.pathname === '/v1/jobs' && options.method === 'POST') {
-      const body = JSON.parse(options.body);
-      assert(body.items.length === 1 && body.items[0].hash === publicContent.hash && body.items[0].name === publicItem.name, 'only verified public pack item submitted');
-      assert(!/private synthetic note|<p>|test-world|test-gm/.test(JSON.stringify(body)), 'shared transport omits private fields and raw HTML');
-      submissions.push(body); sharedSummary = publicSummary;
-      return Response.json(job(body));
-    }
-    if (endpoint.pathname === `/v1/jobs/${submissions.at(-1)?.id}`) return Response.json(job(submissions.at(-1)));
-    throw new Error(`Unexpected synthetic shared endpoint ${endpoint.pathname}`);
-  };
-  const settingsRead = game.settings.get;
-  const forbidden = [];
-  game.settings.get = (namespace, name) => {
-    if (['providerUrl', 'model', 'reasoningEffort', 'summaryPrompt', 'summaryPromptOverride', 'requestTimeout', 'retryOnce', 'concurrency', 'debugLogging'].includes(name)) {
-      forbidden.push(name); throw new Error(`Shared path read browser AI setting ${name}`);
-    }
-    return settingsRead(namespace, name);
-  };
-  const addShared = (id, spell, extras = {}, live = true) => {
-    const root = makeCard(''); root.querySelector('p:last-child').outerHTML = spell.system.description.value;
-    const message = msg(id, '', { item: spell, content: root.innerHTML, blind: false, whisper: [], isRoll: false, ...extras });
-    game.messages.set(id, message);
-    if (live) onCreateMessage(message);
-    onRenderMessage(message, root);
-    return { message, root };
-  };
-  try {
-    refreshSharing(); await until(isDesignatedGM); await syncSharedCache();
-    const history = addShared('shared-history', publicItem, {}, false);
-    await until(() => action(history.root) && !action(history.root).disabled);
-    assert(reads() === 1 && !submissions.length && !marked(history.root), 'shared history miss performs cache lookup only');
-    const modified = item(publicText + ' One secret change.'); modified._stats = { compendiumSource: publicItem.uuid };
-    const homebrew = item('Only creatures designated as homebrew creatures are permitted to enter the chamber.');
-    const localContent = await fingerprint(homebrew);
-    await cache.put(localContent.hash, localContent.sections, { sections: [{ id: 0, bullets: ['Homebrew creatures only.'] }] });
-    const beforePrivate = reads();
-    const negative = [addShared('homebrew', homebrew), addShared('modified-srd', modified), addShared('private-srd', publicItem, { whisper: ['test-gm'] }), addShared('blind-srd', publicItem, { blind: true })];
-    await until(() => marked(negative[0].root)); await pause();
-    assert(reads() === beforePrivate && !submissions.length && negative.every(({ root }) => !action(root)), 'homebrew and private or changed SRD use only local saved data or original, no central lookup or paid controls');
-    const srd = game.packs.get('pf2e.spells-srd'), readDocument = srd.getDocument;
-    let releasePack, verifying = false;
-    const packGate = new Promise(resolve => { releasePack = resolve; });
-    srd.getDocument = async id => { verifying = true; await packGate; return readDocument(id); };
-    const revoked = addShared('shared-revoked', publicItem);
-    await until(() => verifying);
-    revoked.message.whisper = ['test-gm']; releasePack();
-    await pause(); srd.getDocument = readDocument;
-    assert(reads() === beforePrivate && !action(revoked.root), 'privacy revoked during pack verification prevents even remote cache lookup');
-    settings.autoRequest = false;
-    const optedOut = addShared('shared-opt-out', publicItem);
-    await until(() => action(optedOut.root) && !action(optedOut.root).disabled);
-    assert(!submissions.length && !marked(optedOut.root), 'shared live opt-out never submits on cache miss');
-    settings.autoRequest = true; lookupStatus = 403;
-    const deniedLookup = addShared('shared-denied-lookup', publicItem);
-    await until(() => !action(deniedLookup.root));
-    assert(!submissions.length && !marked(deniedLookup.root), 'shared lookup error is not a paid cache miss');
-    lookupStatus = 404; epoch++;
-    await syncSharedCache();
-    const live = addShared('shared-live', publicItem);
-    await until(() => marked(live.root));
-    assert(submissions.length === 1 && submissions[0].kind === 'live' && submissions[0].force === false && marked(live.root) === publicSummary.sections[0].bullets[0], 'eligible live miss submits remote job');
-    await syncSharedCache();
-    const beforeWarm = reads();
-    onRenderMessage(history.message, history.root);
-    const repeated = addShared('shared-warm-cast', publicItem);
-    await until(() => marked(history.root) && marked(repeated.root) && !action(history.root).disabled);
-    assert(submissions.length === 1 && reads() === beforeWarm, 'warm cast and history neither pay nor contact the cache');
-    const config = globalThis.CONFIG ??= {};
-    initSharing();
-    const query = config.queries['pf2e-chat-card-clarity.sharing'];
-    const publicId = repeated.message.id;
-    const request = { op: 'request', id: publicId, sourceHash: publicContent.hash };
-    const firstViewer = { id: 'viewer-a', isGM: false, active: true }, secondViewer = { id: 'viewer-b', isGM: false, active: true };
-    game.users.push(firstViewer, secondViewer);
-    const visibility = settings.visibility;
-    settings.visibility = 'all';
-    const viewers = await Promise.all([firstViewer, secondViewer].map(user => query(request, { user })));
-    assert(viewers.every(reply => reply?.summary.sections[0].bullets[0] === publicSummary.sections[0].bullets[0]) && reads() === beforeWarm,
-      'multiple authorized player viewers do not cause warm cache traffic');
-    repeated.message.whisper = [firstViewer.id];
-    assert(await query(request, { user: secondViewer }) === null && reads() === beforeWarm, 'edited visibility blocks later targeted requests');
-    game.users.pop(); game.users.pop(); settings.visibility = visibility;
-    answer = true; action(history.root).click();
-    await until(() => submissions.length === 2 && !action(history.root).disabled);
-    assert(submissions[1].force === true, 'confirmed reprocess submits force job');
-    assert(!forbidden.length, 'shared renders and generation never consult local AI settings');
-  } finally {
-    game.settings.get = settingsRead; saveToken(serviceUrl, '', true);
-  }
-  delete game.messages;
   document.getElementById('result').textContent = 'PASS';
 } catch (error) {
   document.getElementById('result').textContent = `FAIL: ${error.stack}`;

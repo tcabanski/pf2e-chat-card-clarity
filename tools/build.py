@@ -17,7 +17,6 @@ FILES = (
     'scripts/summary.js',
     'scripts/storage.js',
     'scripts/provider.js',
-    'scripts/remote.js',
     'scripts/jobs.js',
     'scripts/menu.js',
     'scripts/config.js',
@@ -45,6 +44,7 @@ def main():
     require(json.loads((ROOT / 'package.json').read_bytes())['version'] == version, 'Package and module versions differ.')
     require(manifest['id'] == 'pf2e-chat-card-clarity', 'Wrong module ID.')
     require(manifest['manifest'] == f'https://raw.githubusercontent.com/{REPO}/main/module.json', 'Wrong manifest URL.')
+    require(manifest['url'] == f'https://github.com/{REPO}/releases/tag/v{version}', 'Wrong versioned release URL.')
     require(manifest['download'] == f'https://github.com/{REPO}/releases/download/v{version}/module.zip', 'Wrong versioned download URL.')
     require(all(path in FILES for key in ('esmodules', 'styles') for path in manifest[key]), 'Manifest runtime file missing from allowlist.')
     for name in FILES:

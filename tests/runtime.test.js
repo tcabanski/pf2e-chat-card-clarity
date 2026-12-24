@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ID, RequestQueue, isNewMessage, isDesignatedGM, processingGM, initSharing, startSharing, refreshSharing, saveProviderKey, hasProviderKey, testProviderConnection, processCompendium, clearCache, saveImport, summaryPrompt, summaryPromptOverride, canGenerate, localConfig } from '../scripts/runtime.js';
+import { ID, RequestQueue, isNewMessage, isDesignatedGM, processingGM, initSharing, startSharing, refreshSharing, saveProviderKey, hasProviderKey, testProviderConnection, maintain, summaryPrompt, summaryPromptOverride, canGenerate, localConfig } from '../scripts/runtime.js';
 
 import { localReadiness, requireLocalReady } from '../scripts/jobs.js';
 
@@ -194,17 +194,7 @@ test('test connection uses current values, never sends a saved key to a differen
   assert.doesNotMatch(JSON.stringify(debug.mock.calls[0].arguments), /synthetic-key|private detail|example.invalid/);
   settings.processHere = false;
   await elect(false);
-  await assert.rejects(processCompendium(), /elected processing GM/);
-  await assert.rejects(clearCache(), /elected processing GM/);
-  await assert.rejects(saveImport({ version: 4, entries: [] }), /elected processing GM/);
-  Object.assign(settings, { processHere: true, model: '' });
-  await elect(true);
-  assert.equal(canGenerate(), false);
-  await assert.rejects(processCompendium(), error => error.category === 'config');
-  settings.backend = 'shared';
-  assert.equal(canGenerate(), false, 'shared generation requires authenticated provider readiness');
-  assert.throws(localConfig, error => error.category === 'config');
-  settings.backend = 'local';
+  await assert.rejects(maintain(() => assert.fail('not elected')), /elected processing GM/);
   Object.assign(settings, { processHere: true, model: 'synthetic' });
   await elect(true);
   game.user.isGM = false;
@@ -220,9 +210,7 @@ test('test connection uses current values, never sends a saved key to a differen
   assert.throws(localConfig, /Only GMs/);
   await assert.rejects(testProviderConnection(url, 'model', 'synthetic-new'), /Only GMs/);
   assert.equal(reads.mock.calls.length, 0);
-  await assert.rejects(processCompendium(), /elected processing GM/);
-  await assert.rejects(clearCache(), /elected processing GM/);
-  await assert.rejects(saveImport({ version: 4, entries: [] }), /elected processing GM/);
+  await assert.rejects(maintain(() => assert.fail('not a GM')), /elected processing GM/);
   assert.equal(calls.length, 6);
   assert.equal(debug.mock.calls.length, 1, 'unauthorized actions do not log');
 });
@@ -263,18 +251,16 @@ test('Foundry settings and hooks register only on supported version, with opt-in
     game.settings.get = (_, name) => settings.get(name)?.default;
     assert.equal(on.has('renderSettingsConfig'), true);
     for (const name of ['summaryMode', 'prompt', 'color', 'opacity']) assert.equal(settings.has(name), false);
-    assert.equal(settings.get('summaryPrompt').scope, 'client');
-    assert.equal(settings.get('summaryPrompt').config, false);
-    assert.equal(settings.get('summaryPrompt').default, '');
+    assert.equal(settings.has('summaryPrompt'), false);
     assert.equal(settings.get('summaryPromptOverride').scope, 'client');
     assert.equal(settings.get('summaryPromptOverride').name, 'Summary prompt');
-    assert.equal(settings.get('summaryPromptOverride').default, 'legacy');
+    assert.equal(settings.get('summaryPromptOverride').default, '');
     for (const [name, value] of [['requestTimeout', 60], ['retryOnce', true], ['debugLogging', false]]) {
       assert.equal(settings.get(name).default, value);
       assert.equal(settings.get(name).scope, 'client');
     }
-    assert.equal(settings.get('autoRequest').default, false);
-    assert.equal(settings.get('autoRequest').scope, 'world');
+    assert.equal(settings.get('autoWorldLibrary').default, false);
+    assert.equal(settings.get('autoWorldLibrary').scope, 'world');
     assert.equal(settings.get('providerUrl').scope, 'client');
     assert.equal(settings.get('model').scope, 'client');
     assert.equal(settings.get('reasoningEffort').scope, 'client');
@@ -283,10 +269,10 @@ test('Foundry settings and hooks register only on supported version, with opt-in
     assert.equal(settings.get('reasoningEffort').type, String);
     assert.equal(settings.has('key'), false);
     assert.deepEqual(menus.map(({ key, label, restricted }) => [key, label, restricted]).sort(), [
-      ['cache', 'Open Spell Cache', true], ['limits', 'Configure Processing Limits', true], ['provider', 'Configure AI Provider', true]
+      ['cache', 'Open Spell Library', true], ['limits', 'Configure Processing Limits', true], ['provider', 'Configure AI Provider', true]
     ]);
     assert.equal(menus.find(menu => menu.key === 'cache').type, (await import('../scripts/menu.js')).CacheMenu);
-    for (const key of ['backend', 'serviceUrl', 'providerUrl', 'model', 'reasoningEffort', 'summaryPromptOverride', 'requestTimeout', 'retryOnce', 'concurrency', 'rpm', 'maxTokens', 'maxCost', 'inputPrice', 'outputPrice', 'maxMinutes']) {
+    for (const key of ['providerUrl', 'model', 'reasoningEffort', 'summaryPromptOverride', 'requestTimeout', 'retryOnce', 'concurrency', 'rpm', 'maxTokens', 'maxCost', 'inputPrice', 'outputPrice', 'maxMinutes']) {
       assert.equal(settings.get(key).config, false, key);
     }
     assert.equal(on.has('renderChatMessageHTML'), true);
@@ -301,27 +287,12 @@ test('Foundry settings and hooks register only on supported version, with opt-in
 });
 
 
-test('legacy prompt classification and explicit snapshots across versions', t => {
-  const settings = { summaryPromptOverride: 'legacy' };
+test('explicit prompt snapshot stays independent of evolving defaults', t => {
+  const settings = { summaryPromptOverride: '' };
   globalThis.game = { settings: { get: (_, key) => settings[key] } };
   t.after(() => { delete globalThis.game; });
-  const defaults = ['new default', 'next default'];
-  const legacy = [undefined, '', ' \n ',
-    `Write a PF2e GM combat reference card in terse stat-block fragments, not full sentences. Completeness and accuracy first, scanability second, brevity third. Use plain mechanical labels (Damage, Chain, Limits, Ends), semicolons, ft., Fort, Ref, Will and compact heightening notation (+1d12). Combine related facts; omit flavor and decorative ability names. Never repeat section.title or other headers already shown, including Heightened (+1); give only the mechanics under them. Separate save outcomes, restrictions, triggers, termination and heightening. Keep ALL traits and every mechanical exception with the effect it qualifies. Before returning, check every source section for missing mechanics.`,
-    `Write a PF2e GM combat reference card in terse stat-block fragments, not full sentences. Completeness and accuracy first, scanability second, brevity third. Use plain mechanical labels (Damage, Chain, Limits, Ends), semicolons, ft., Fort, Ref, Will and compact heightening notation (+1d12). Combine related facts; omit flavor and decorative ability names. Never invent a Form: label for choice descriptions. Never repeat section.title or other headers already shown, including Heightened (+1); give only the mechanics under them. Separate save outcomes, restrictions, triggers, termination and heightening. Keep ALL traits and every mechanical exception with the effect it qualifies. Before returning, check every source section for missing mechanics.`,
-  ];
-  for (const old of legacy) {
-    settings.summaryPrompt = old;
-    assert.equal(summaryPromptOverride(), '');
-    for (const current of defaults) assert.equal(summaryPrompt(current), current);
-  }
-  for (const custom of ['legacy', 'Custom style\nWith punctuation: "yes".', defaults[0], legacy.at(-1) + ' ']) {
-    settings.summaryPrompt = custom;
-    assert.equal(summaryPromptOverride(), custom);
-    for (const current of defaults) assert.equal(summaryPrompt(current), custom);
-  }
-  settings.summaryPromptOverride = JSON.stringify(legacy.at(-1));
-  for (const current of defaults) assert.equal(summaryPrompt(current), legacy.at(-1));
-  settings.summaryPromptOverride = '';
-  for (const current of defaults) assert.equal(summaryPrompt(current), current);
+  assert.equal(summaryPrompt('new default'), 'new default');
+  settings.summaryPromptOverride = JSON.stringify('Saved prompt');
+  assert.equal(summaryPromptOverride(), 'Saved prompt');
+  assert.equal(summaryPrompt('next default'), 'Saved prompt');
 });

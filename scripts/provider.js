@@ -18,7 +18,7 @@ const reasons = {
   cancelled: 'Provider request cancelled.',
   config: 'Check provider URL, model, reasoning effort, prompt and API key settings.',
   changed: 'Provider settings changed. Try again with current settings.',
-  cache: 'Spell cache unavailable. Check browser storage permissions.',
+  cache: 'Spell Library is unavailable. Check the private world compendium and unlock it before writing.',
   render: 'Summary controls do not match the spell card. Use the original rules.',
 };
 

@@ -1,0 +1,157 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>World Spell Library browser checks</title>
+<link rel="stylesheet" href="../styles/highlighter.css">
+<pre id="result">RUNNING</pre>
+<script type="module">
+import { worldFixture } from './world-fixture.js';
+import { cache, initSharing, startSharing, isDesignatedGM } from '../scripts/runtime.js';
+import { spellContent } from '../scripts/content.js';
+const assert = (condition, description) => { if (!condition) throw new Error(description); };
+const until = async predicate => {
+  const end = Date.now() + 3500;
+  do { if (await predicate()) return; await new Promise(resolve => setTimeout(resolve, 20)); } while (Date.now() < end);
+  throw new Error('Expected library state did not arrive');
+};
+const markup = await new Promise((resolve, reject) => {
+  const xhr = new XMLHttpRequest(); xhr.open('GET', '../templates/cache-menu.hbs');
+  xhr.onload = () => resolve(xhr.responseText.replaceAll('{{id}}', 'test-library'));
+  xhr.onerror = reject; xhr.send();
+});
+const user = { id: 'gm-library', isGM: true, active: true };
+const settings = { processHere: true, visibility: 'gm', providerUrl: 'https://provider.invalid/chat', model: 'synthetic', summaryPromptOverride: '', concurrency: 1 };
+const game = globalThis.game = { world: { id: 'fake-library-world' }, user, packs: new Map(), settings: { get: (_, key) => settings[key] }, users: Object.assign([user], { get: id => id === user.id ? user : undefined, getDesignatedUser: predicate => predicate(user) ? user : null }) };
+let dialog, accept = true;
+globalThis.foundry = { applications: { api: { ApplicationV2: class { async _onRender() {} async _preClose() {} }, HandlebarsApplicationMixin: base => base, DialogV2: { async confirm(options) { dialog = options; return accept; } } } } };
+const server = worldFixture(game);
+const { CacheMenu } = await import('../scripts/menu.js');
+const pack = 'pf2e.spells-srd';
+const spell = (id, value) => ({ id, pack, type: 'spell', name: `Synthetic spell ${id}`, system: { description: { value } } });
+const one = spell('one', '<p>Only silver doors open.</p>'), another = spell('two', '<p>Only glass doors open.</p>');
+let releaseScan, scanGate, releasePaid, paidGate, calls = 0;
+game.packs.set(pack, { collection: pack, getIndex: async () => [one, another], getDocument: async id => [one, another].find(doc => doc.id === id), async getDocuments() { if (scanGate) await scanGate; return [one, another]; } });
+globalThis.fetch = async url => {
+  assert(url === settings.providerUrl, 'only fake provider endpoint allowed');
+  calls++;
+  if (paidGate) await paidGate;
+  return Response.json({ choices: [{ message: { content: '{"original":true}' }, finish_reason: 'stop' }] });
+};
+const mount = async () => {
+  const app = new CacheMenu();
+  app.element = document.createElement('div'); app.element.className = 'application psh-cache-menu';
+  app.element.innerHTML = `<div class="window-content">${markup}</div>`;
+  document.body.append(app.element); await app._onRender();
+  return app;
+};
+const close = async app => { await app._preClose(); app.element.remove(); };
+try {
+  initSharing(); startSharing(); await until(isDesignatedGM);
+  let app = await mount();
+  const find = key => app.element.querySelector(`[data-${key}]`), press = verb => app.element.querySelector(`[data-do="${verb}"]`).click(), message = () => find('activity').textContent;
+  assert(find('quantity').value === '25', 'default quantity is 25');
+  find('quantity').value = 'custom'; find('quantity').dispatchEvent(new Event('change'));
+  assert(find('custom').labels.length === 1 && !find('custom-group').hidden, 'native labeled custom quantity');
+  find('custom').value = 1;
+  await until(() => !app.element.querySelector('[data-do="scan"]').disabled);
+  scanGate = new Promise(resolve => { releaseScan = resolve; });
+  press('scan'); await until(() => message().includes('0/2 (0%)'));
+  assert(!find('progress').hidden && find('progress').value === 0 && !calls, 'scan shows determinate free progress');
+  press('stop'); releaseScan(); scanGate = null;
+  await until(() => message().includes('Scan cancelled'));
+  assert(document.activeElement === find('activity'), 'scan cancellation lands focus on its outcome');
+
+  const a = await spellContent(one), b = await spellContent(another);
+  const v = { sections: [{ id: 0, bullets: ['Silver doors only.'] }] };
+  const transfer = input => {
+    const data = new DataTransfer(); data.items.add(new File([JSON.stringify(input)], 'synthetic.json', { type: 'application/json' }));
+    find('file').files = data.files; find('file').dispatchEvent(new Event('change'));
+  };
+  const entry = { hash: a.hash, summary: v };
+  transfer({ version: 4, entries: [entry, entry] });
+  await until(() => /duplicate/i.test(message()));
+  assert(server.writes === 0 && !dialog && !calls, 'invalid file never prompts or mutates');
+  transfer({ version: 4, entries: [entry, { hash: 's3:1234567890123456', summary: { original: true } }] });
+  await until(() => message().includes('1 legacy-only skipped'));
+  assert(dialog.content.includes('1 to add, 0 to replace, 0 unchanged. 1 legacy-only') && server.writes === 1 && !calls, 'valid mixed import confirms counts without calling AI');
+  transfer({ version: 4, entries: [{ hash: a.hash, summary: { original: true } }] });
+  await until(() => message().includes('1 replaced'));
+  assert(dialog.content.includes('0 to add, 1 to replace, 0 unchanged') && (await cache.get(a.hash, a.sections)).original, 'exact hash replaces previous summary');
+
+  accept = false;
+  press('generate'); await until(() => message().includes('No job submitted'));
+  assert(!calls && dialog.content.includes('1 spell.') && /may cost money/.test(dialog.content) && /Cost is unknown/.test(dialog.content), 'paid confirmation has real count, cost warning and free cancellation');
+  accept = true;
+  paidGate = new Promise(resolve => { releasePaid = resolve; });
+  press('generate'); await until(() => calls === 1 && find('metrics').textContent.includes('1 active'));
+  assert(message().includes('0/1') && !message().endsWith('·') && find('metrics').textContent.includes('Synthetic spell two'), 'active spell and real progress while waiting');
+  assert(find('metrics').textContent.includes('Cost so far: unknown'), 'no advertised zero before usage');
+  const pause = find('active-job').querySelector('[data-verb="pause"]');
+  assert(pause && !pause.disabled && pause.compareDocumentPosition(find('gm')) & Node.DOCUMENT_POSITION_FOLLOWING, 'pause is before transfer and generation');
+  pause.focus();
+  assert(document.activeElement === pause, 'active controls are keyboard reachable');
+  assert(['scan', 'generate', 'overwrite', 'import'].every(verb => app.element.querySelector(`[data-do="${verb}"]`).disabled), 'competing starts and import disabled');
+  transfer({ version: 4, entries: [entry] });
+  await until(() => find('result').textContent.includes('Pause or cancel'));
+  assert(server.writes === 2, 'file change cannot bypass active-job guard');
+  const runningMarkup = find('library').outerHTML;
+  await close(app);
+  app = await mount(); await until(() => find('metrics').textContent.includes('1 active'));
+  releasePaid();
+  await until(() => find('metrics').textContent.includes('1 saved'));
+  assert(find('progress').value === 100 && calls === 1, 'job continues and reaches 100% after panel reopen');
+  assert((await cache.get(b.hash, b.sections)).original, 'successful job reached world storage');
+  const createUrl = URL.createObjectURL, click = HTMLAnchorElement.prototype.click;
+  let exported, filename;
+  URL.createObjectURL = blob => { exported = blob; return 'blob:synthetic'; };
+  HTMLAnchorElement.prototype.click = function () { filename = this.download; };
+  try {
+    press('export'); await until(() => message().includes('Exported 2 saved versions'));
+    const data = JSON.parse(await exported.text());
+    assert(filename.endsWith('.json') && data.version === 4 && data.entries.length === 2 && calls === 1, 'JSON export covers all saved versions without AI');
+  } finally { URL.createObjectURL = createUrl; HTMLAnchorElement.prototype.click = click; }
+  await close(app);
+
+  // A fresh document realm with a different GM, independent module state and no provider.
+  const peer = document.createElement('iframe');
+  await new Promise(resolve => { peer.onload = resolve; document.body.append(peer); });
+  peer.contentWindow.database = server.database;
+  peer.contentWindow.hash = b.hash;
+  const report = new Promise(resolve => window.addEventListener('message', resolve, { once: true }));
+  const script = peer.contentDocument.createElement('script'); script.type = 'module';
+  script.textContent = `import { worldFixture } from '${new URL('world-fixture.js', location.href)}';
+    import { cache } from '${new URL('../scripts/runtime.js', location.href)}';
+    globalThis.game = { world: { id: 'fake-library-world' }, user: { id: 'gm-second', isGM: true }, packs: new Map() };
+    worldFixture(game, database);
+    parent.postMessage((await cache.get(hash))?.original, '*');`;
+  peer.contentDocument.body.append(script);
+  assert((await report).data === true, 'independent GM client reads saved world result without a provider');
+  peer.remove();
+
+  // Fit the shipped form in fixed native-control viewports without copying Foundry theme CSS.
+  for (const [width, height] of [[1280, 720], [390, 650], [320, 500]]) {
+    for (const theme of ['light', 'dark']) {
+      const frame = document.createElement('iframe'); frame.width = width; frame.height = height; frame.style.border = 0;
+      const loaded = new Promise(resolve => frame.onload = resolve);
+      const css = new URL('../styles/highlighter.css', location.href);
+      frame.srcdoc = `<link rel="stylesheet" href="${css}"><style>:root{color-scheme:${theme}}body{margin:0}.application{position:absolute;box-sizing:border-box;display:flex;flex-direction:column;min-height:0;width:540px}.window-content{padding:8px}.standard-form,fieldset{display:flex;flex-direction:column;gap:8px}.form-footer{display:flex;gap:4px}</style><div class="application psh-cache-menu"><div class="window-content">${runningMarkup}</div></div>`;
+      document.body.append(frame); await loaded;
+      const doc = frame.contentDocument, scrolling = doc.querySelector('.window-content');
+      for (const verb of ['pause', 'cancel']) {
+        const control = doc.querySelector(`[data-verb="${verb}"]`);
+        assert(control.getBoundingClientRect().bottom <= height, `${verb} above the fold at ${width}px ${theme}`);
+      }
+      const button = doc.querySelector('[data-do="export"]'); button.focus();
+      assert(doc.activeElement === button && scrolling.scrollWidth <= scrolling.clientWidth, `focus and no horizontal clipping at ${width}px ${theme}`);
+      const bottom = doc.querySelector('[data-do="overwrite"]');
+      bottom.disabled = false; bottom.closest('details').open = true;
+      bottom.focus(); scrolling.scrollTop = scrolling.scrollHeight;
+      assert(doc.activeElement === bottom && bottom.getBoundingClientRect().bottom <= height, `scroll reaches replacement at ${width}px ${theme}`);
+      frame.remove();
+    }
+  }
+  document.querySelector('#result').textContent = 'PASS';
+} catch (error) {
+  document.querySelector('#result').textContent = `FAIL: ${error.stack}`;
+  throw error;
+}
+</script>

@@ -3,7 +3,7 @@ import { CacheMenu } from './menu.js';
 import { ProviderConfig, LimitsConfig, budgets, effortChoices, invalidateConfigLocation } from './config.js';
 import { startJobs } from './jobs.js';
 
-const gmFields = ['visibility', 'processHere', 'autoRequest', 'debugLogging'];
+const gmFields = ['visibility', 'processHere', 'autoWorldLibrary', 'debugLogging'];
 const menuKeys = ['cache', 'provider', 'limits'];
 
 function supported() {
@@ -100,19 +100,15 @@ Hooks.once('init', () => {
     name: 'Manage summaries in this GM session', hint: 'Opt in to cache access and sharing, with or without AI. One GM session is selected. AI requests may cost money.',
     type: Boolean, default: false, onChange: safely(refreshSharing)
   });
-  const locationChanged = safely(() => { invalidateConfigLocation(); refreshSharing(); });
-  register('backend', { name: 'Cache and AI location', hint: 'This browser keeps local summaries and AI settings here. Shared server uses the configured server for compendium summaries and AI jobs.', type: String, choices: { local: 'This browser', shared: 'Shared server' }, default: 'local', onChange: locationChanged });
-  register('serviceUrl', { name: 'Shared server base URL', hint: 'HTTPS (HTTP on loopback only), no trailing slash. Only used for shared server access.', type: String, default: '', onChange: locationChanged });
   Hooks.on('updateUser', (user, changes) => {
     if (user.id === game.user?.id && Object.hasOwn(changes, 'role')) invalidateConfigLocation();
   });
   for (const [key, name] of budgets) register(key, { name, hint: key.endsWith('Price') ? 'USD per million tokens. Zero means no price configured, not necessarily free.' : 'Zero disables this limit. Applies to local jobs.', type: Number, default: 0 });
-  register('summaryPrompt', { config: false, type: String, default: '' });
   register('summaryPromptOverride', {
     name: 'Summary prompt', hint: 'Summary style only; rules safeguards always apply. Changed prompts need matching summaries; saving makes no requests.',
-    type: String, default: 'legacy', onChange: safely(onSummaryPromptChange)
+    type: String, default: '', onChange: safely(onSummaryPromptChange)
   });
-  register('autoRequest', {
+  register('autoWorldLibrary', {
     name: 'Request AI results for new spells', hint: 'Off by default. New eligible cache misses can send spell descriptions to the AI provider. Requests and configured retries may cost money.',
     scope: 'world', type: Boolean, default: false
   });
@@ -130,7 +126,7 @@ Hooks.once('init', () => {
   register('debugLogging', { name: 'Debug logging', hint: 'Log request attempts and spell outcomes in the processing GM’s browser only. No rules text, prompt, URL or credentials.', type: Boolean, default: false });
   register('concurrency', { name: 'Concurrent requests', hint: 'Shared limit for live and compendium requests.', type: Number, default: 2, range: { min: 1, max: 4, step: 1 } });
   game.settings.registerMenu(ID, 'cache', {
-    name: 'Spell Cache', label: 'Open Spell Cache', hint: 'Choose this browser or a shared server, manage jobs and transfer cached results.',
+    name: 'Spell Library', label: 'Open Spell Library', hint: 'Import or export world summaries and manage generation jobs.',
     icon: 'fa-solid fa-book', type: CacheMenu, restricted: true
   });
   game.settings.registerMenu(ID, 'provider', {
@@ -142,11 +138,6 @@ Hooks.once('init', () => {
     icon: 'fa-solid fa-gauge', type: LimitsConfig, restricted: true
   });
   globalThis.document?.addEventListener('psh-processor-change', safely(() => refreshProcessorStatus()));
-  globalThis.document?.addEventListener('psh-shared-token-change', invalidateConfigLocation);
-  globalThis.document?.addEventListener('psh-shared-access-change', invalidateConfigLocation);
-  globalThis.addEventListener?.('storage', event => {
-    if (event.key === null || event.key.startsWith(`${ID}.serviceToken.`)) invalidateConfigLocation();
-  });
   Hooks.on('renderSettingsConfig', safely(renderSettingsConfig));
   Hooks.on('renderChatMessageHTML', safely((message, root) => onRenderMessage(message, root)));
   Hooks.once('ready', () => {

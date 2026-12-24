@@ -204,7 +204,12 @@ export function createSharing({ eligible, changed, lookup, receive, revoked = ()
       if (user.isGM || user.id === self()?.id || readiness.has(user.id)) refresh();
     });
     globalThis.Hooks?.on?.('updateUser', (user, changes) => {
-      if (changes && Object.hasOwn(changes, 'role')) { revokeFrom(user.id); refresh(); }
+      if (!changes || !Object.hasOwn(changes, 'role')) return;
+      const previous = elected;
+      revokeFrom(user.id);
+      refresh();
+      // A non-processing GM may already have private world results on screen.
+      if (user.id === self()?.id && elected === previous) changed();
     });
     globalThis.addEventListener?.('pagehide', () => { paused = true; refresh(); });
     globalThis.addEventListener?.('pageshow', () => { if (paused) { paused = false; refresh(); } });
