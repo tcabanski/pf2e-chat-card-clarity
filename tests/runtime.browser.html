@@ -10,7 +10,7 @@ import { saveToken } from '../scripts/remote.js';
 const spellContent = (item, style = summaryPrompt()) => fingerprint(item, style, settings.model, settings.reasoningEffort);
 import { showSummary, clearSummary, DEFAULT_SUMMARY_PROMPT, effectiveSummaryPrompt } from '../scripts/summary.js';
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
-const settings = { processHere: true, visibility: 'gm', showSummaries: true, autoRequest: true, providerUrl: 'https://example.invalid/v1/chat/completions', model: 'synthetic', reasoningEffort: '', summaryPrompt: '', summaryPromptOverride: 'legacy', concurrency: 2, retryOnce: false, requestTimeout: 60, debugLogging: false };
+const settings = { processHere: true, visibility: 'gm', showSummaries: true, autoRequest: true, providerUrl: 'https://example.invalid/v1/chat/completions', model: 'synthetic', reasoningEffort: '', summaryPrompt: '', summaryPromptOverride: 'legacy', concurrency: 2, retryOnce: false, requestTimeout: 60, debugLogging: false, rpm: 0, maxTokens: 0, maxCost: 0, inputPrice: 0, outputPrice: 0, maxMinutes: 0 };
 globalThis.game = { world: { id: 'test-world' }, user: { isGM: true, id: 'test-gm' }, settings: { get: (_, key) => settings[key] }, packs: new Map() };
 game.user.active = true;
 game.users = Object.assign([game.user], {
@@ -66,11 +66,18 @@ try {
     data: { fields: { StringField: class {} } }
   };
   Object.assign(game, { release: { generation: 14 }, system: { id: 'pf2e', version: '8.7.2' } });
-  const registered = new Map();
+  const registered = new Map(), menus = new Map();
   let writes = 0;
-  Object.assign(game.settings, { register(_, key, options) { registered.set(key, options); }, registerMenu() {}, set() { writes++; } });
+  Object.assign(game.settings, {
+    register(_, key, options) { registered.set(key, options); },
+    registerMenu(_, key, options) { menus.set(key, options); },
+    async set(_, key, value) { writes++; settings[key] = value; registered.get(key)?.onChange?.(value); }
+  });
   await import('../scripts/main.js');
+  const gmUser = game.user;
+  game.user = null;
   hooks.get('init')();
+  game.user = gmUser;
   hooks.get('ready')();
   await until(isDesignatedGM);
   assert(registered.get('summaryPrompt').config === false && registered.has('summaryPromptOverride') && !registered.has('prompt') && !registered.has('summaryMode'), 'only summary prompt registered');
@@ -91,303 +98,410 @@ try {
   assert(!menu.element.querySelector('[data-action="clear"]').disabled, 'designated GM can clear summaries');
   await menu._preClose();
   menu.element.remove();
+  const liveFetch = globalThis.fetch;
+  {
+  const moduleId = 'pf2e-chat-card-clarity';
   const settingsForm = () => {
     const form = document.createElement('form');
-    form.innerHTML = `<div class="form-group"><input type="checkbox" name="pf2e-chat-card-clarity.processHere"></div><div class="form-group"><select name="pf2e-chat-card-clarity.visibility"><option value="gm">GM</option><option value="all">All</option></select></div><div class="form-group"><input type="checkbox" name="pf2e-chat-card-clarity.showSummaries" checked></div>
-      <div class="form-group"><input name="pf2e-chat-card-clarity.providerUrl" value="${settings.providerUrl}"></div>
-      <div class="form-group"><input name="pf2e-chat-card-clarity.model" value="${settings.model}"></div>
-      <div class="form-group"><label for="effort">Reasoning effort</label><select id="effort" name="pf2e-chat-card-clarity.reasoningEffort">${Object.entries(registered.get('reasoningEffort').choices).map(([value, label]) => `<option value="${value}" ${settings.reasoningEffort === value ? 'selected' : ''}>${label}</option>`).join('')}</select></div>`;
-    form.insertAdjacentHTML('beforeend', '<div class="form-group"><label for="summary-prompt">Summary prompt</label><div class="form-fields"><input id="summary-prompt" name="pf2e-chat-card-clarity.summaryPromptOverride"></div></div>');
-    form.insertAdjacentHTML('beforeend', '<div class="form-group"><button type="button" data-key="pf2e-chat-card-clarity.cache" data-action="menu">Open Spell Cache</button></div>');
-    for (const [name, type] of [['requestTimeout', 'range'], ['retryOnce', 'checkbox'], ['debugLogging', 'checkbox'], ['autoRequest', 'checkbox'], ['concurrency', 'range']]) {
-      form.insertAdjacentHTML('beforeend', `<div class="form-group"><label for="${name}">${name}</label><div class="form-fields"><input id="${name}" name="pf2e-chat-card-clarity.${name}" type="${type}" min="5" max="180" value="60"></div></div>`);
-    }
-    form.querySelector('#summary-prompt').defaultValue = settings.summaryPromptOverride;
-    form.elements.namedItem('pf2e-chat-card-clarity.processHere').checked = settings.processHere;
+    form.id = 'settings-config';
+    // Deliberately include legacy controls and all menus to exercise the role filter.
+    form.innerHTML = [...registered].map(([key]) => `<div class="form-group"><label>${key}</label><input name="${moduleId}.${key}"></div>`).join('')
+      + [...menus].map(([key, { label }]) => `<div class="form-group"><button type="button" data-key="${moduleId}.${key}" data-action="submenu">${label}</button></div>`).join('');
     document.body.append(form);
     hooks.get('renderSettingsConfig')({}, form);
     return form;
   };
-  settings.processHere = false;
-  game.user.isGM = false;
-  let form = settingsForm();
-  assert(!form.querySelector('input[type=password], #psh-clear-key, #psh-test-connection, [name$=".processHere"], [name$=".visibility"], [name$=".providerUrl"], [name$=".model"], [name$=".reasoningEffort"], [name$=".summaryMode"], [name$=".summaryPromptOverride"], [name$=".requestTimeout"], [name$=".retryOnce"], [name$=".debugLogging"], [data-psh-prompt]'), 'player has no provider or prompt controls');
-  assert(form.querySelector('[name$=".showSummaries"]')?.checked, 'player has native summary preference');
-  assert([...form.querySelectorAll('[name^="pf2e-chat-card-clarity."]')].every(control => control.name === 'pf2e-chat-card-clarity.showSummaries') && !form.querySelector('[data-key="pf2e-chat-card-clarity.cache"], button'), 'player has no processor configuration or cache menu');
-  form.remove();
-  game.user.isGM = true;
-  form = settingsForm();
-  const effort = form.querySelector('#effort');
-  assert(effort instanceof HTMLSelectElement && effort.labels.length === 1 && effort.value === '', 'GM without designation receives native effort selector');
-  assert([...effort.options].map(option => option.textContent).join('|') === 'Provider default|Low|Medium|High|Extra High|Maximum', 'effort options and labels');
-  assert(effort.closest('.form-group').previousElementSibling.querySelector('[name$=".model"]') && effort.closest('.form-group').nextElementSibling.hasAttribute('data-psh-credentials'), 'effort immediately between model and credentials');
-  effort.focus();
-  assert(document.activeElement === effort && getComputedStyle(effort).outlineStyle === 'solid', 'native effort selector keyboard focus visible');
-  const prompt = form.querySelector('#summary-prompt');
-  const togglePrompt = form.querySelector('#psh-prompt-override');
-  const resetPrompt = form.querySelector('#psh-prompt-reset');
-  assert(resetPrompt.type === 'button' && resetPrompt.classList.contains('secondary') && resetPrompt.textContent.trim() === 'Reset to default' && resetPrompt.disabled && resetPrompt.getBoundingClientRect().height >= 44, 'visible secondary reset disabled while following defaults');
-  const promptName = 'pf2e-chat-card-clarity.summaryPromptOverride';
-  const submittedPrompt = () => new FormData(form).get(promptName);
-  assert(prompt instanceof HTMLTextAreaElement && prompt.value === DEFAULT_SUMMARY_PROMPT && prompt.labels.length === 1 && prompt.readOnly && !togglePrompt.checked, 'GM receives labeled read-only default textarea');
-  prompt.focus();
-  assert(document.activeElement === prompt, 'prompt keyboard focus');
-  assert(submittedPrompt() === '', 'unrelated native save follows future defaults');
-  togglePrompt.click();
-  assert(!prompt.readOnly && !resetPrompt.disabled && JSON.parse(submittedPrompt()) === DEFAULT_SUMMARY_PROMPT, 'untouched opt-in submits exact snapshot and enables reset');
-  togglePrompt.click();
-  assert(resetPrompt.disabled, 'following defaults disables reset again');
-  for (const width of [320, 1280]) {
-    form.style.width = `${width}px`;
-    assert(prompt.scrollWidth <= prompt.clientWidth && prompt.getBoundingClientRect().width <= width, 'prompt fits narrow and wide form');
+  const formKeys = form => [...new FormData(form).keys()].map(name => name.split('.').at(-1));
+  game.user = null;
+  let player = settingsForm();
+  assert(formKeys(player).join() === 'showSummaries' && !player.querySelector('button'), 'unknown user sees only player preference');
+  player.remove();
+  game.user = { ...gmUser, isGM: false };
+  player = settingsForm();
+  assert(formKeys(player).join() === 'showSummaries' && !player.querySelector('button'), 'player sees only player preference');
+  player.remove();
+  game.user = gmUser;
+  const oldForm = settingsForm();
+  assert(formKeys(oldForm).sort().join() === 'autoRequest,debugLogging,processHere,visibility' && oldForm.querySelectorAll('button').length === 3 && oldForm.querySelector('[data-psh-processor-status]'), 'GM sees only four settings, three menus and elected status');
+
+  const phone = document.createElement('iframe');
+  phone.width = 390;
+  const loaded = new Promise(resolve => phone.addEventListener('load', resolve, { once: true }));
+  phone.srcdoc = `<link rel="stylesheet" href="${new URL('../styles/highlighter.css', location.href)}">
+    <style>#settings-config button { max-height: 32px; }</style>
+    <form id="settings-config">${oldForm.innerHTML}
+      <button class="form-group" data-key="${moduleId}.provider">Configure AI Provider</button>
+      <button data-core>Core settings</button>
+    </form>`;
+  document.body.append(phone);
+  await loaded;
+  const phoneForm = phone.contentDocument.querySelector('form');
+  hooks.get('renderSettingsConfig')({}, phoneForm);
+  assert(phone.contentWindow.innerWidth === 390, 'settings test uses a 390px viewport');
+  for (const button of phoneForm.querySelectorAll('button[data-key]')) {
+    assert(button.getBoundingClientRect().height >= 44, 'module settings buttons have 44px tap targets');
   }
-  for (const width of [320, 1280]) {
-    form.style.width = `${width}px`;
-    for (const name of ['requestTimeout', 'retryOnce', 'debugLogging']) {
-      const control = form.querySelector(`#${name}`);
-      control.focus();
-      assert(control.labels.length === 1 && document.activeElement === control && control.getBoundingClientRect().width <= width, 'native settings labeled, focusable and fit form');
-    }
-  }
-  form.style.width = '';
-  let password = form.querySelector('input[type=password]');
-  assert(password && !password.name && !password.value, 'masked, unnamed blank key field');
-  const endpoint = form.elements.namedItem('pf2e-chat-card-clarity.providerUrl');
-  endpoint.value = 'https://other.invalid/chat';
-  endpoint.dispatchEvent(new Event('input', { bubbles: true }));
-  const optIn = form.elements.namedItem('pf2e-chat-card-clarity.processHere');
-  const model = form.elements.namedItem('pf2e-chat-card-clarity.model');
-  model.value = 'unsaved-model';
-  password.value = 'synthetic-key';
-  const clearKey = form.querySelector('#psh-clear-key');
-  const connection = form.querySelector('#psh-test-connection');
-  const selectProcessor = (value, testing = false) => {
-    optIn.checked = value;
-    optIn.dispatchEvent(new Event('input', { bubbles: true }));
-    optIn.dispatchEvent(new Event('change', { bubbles: true }));
-    assert(!password.disabled && !clearKey.disabled && password.value === 'synthetic-key', 'designation does not gate or reset credentials');
-    assert(connection.disabled === testing && connection.getAttribute('aria-disabled') === String(testing), 'designation does not gate connection testing except while busy');
-  };
-  const status = form.querySelector('#psh-prompt-status');
-  assert(togglePrompt.type === 'checkbox' && !togglePrompt.name && togglePrompt.labels[0].textContent.trim() === 'Override default prompt', 'one labeled native checkbox');
-  let submits = 0;
-  const watchSubmit = event => { submits++; event.preventDefault(); };
-  form.addEventListener('submit', watchSubmit);
-  const beforeCache = JSON.stringify(await cache.exportData());
-  const beforeCalls = calls;
-  const pendingValues = () => JSON.stringify([...new FormData(form)].filter(([name]) => name !== promptName));
-  const beforeLocal = JSON.stringify(localStorage);
-  for (const clear of [false, true]) {
-    const beforeSettings = JSON.stringify(settings);
-    clearKey.checked = clear;
-    const otherValues = pendingValues();
-    const draft = '  Custom style\n\nUse fragments: "yes" & [rules].  ';
-    togglePrompt.click();
-    prompt.value = draft;
-    prompt.dispatchEvent(new Event('input', { bubbles: true }));
-    assert(JSON.parse(submittedPrompt()) === draft, 'free text preserved in native form');
-    const announcements = new MutationObserver(() => {});
-    announcements.observe(status, { childList: true, characterData: true, subtree: true });
-    prompt.value += '!';
-    prompt.dispatchEvent(new Event('input', { bubbles: true }));
-    prompt.value = draft;
-    prompt.dispatchEvent(new Event('input', { bubbles: true }));
-    prompt.dispatchEvent(new Event('change', { bubbles: true }));
-    assert(!announcements.takeRecords().length, 'unchanged prompt status is not announced again');
-    announcements.disconnect();
-    togglePrompt.focus();
-    togglePrompt.click();
-    assert(prompt.readOnly && prompt.value === DEFAULT_SUMMARY_PROMPT && submittedPrompt() === '' && status.textContent.includes('Recheck'), 'uncheck follows default, offers undo');
-    hooks.get('renderSettingsConfig')({}, form);
-    assert(form.querySelectorAll('#psh-prompt-override').length === 1 && form.querySelector('#psh-prompt-override') === togglePrompt, 'same render retains draft and single control');
-    togglePrompt.click();
-    assert(prompt.value === draft && document.activeElement === togglePrompt, 'recheck restores exact draft and focus');
-    resetPrompt.focus();
-    resetPrompt.click();
-    assert(!togglePrompt.checked && prompt.readOnly && prompt.value === DEFAULT_SUMMARY_PROMPT && submittedPrompt() === '' && resetPrompt.disabled && document.activeElement === togglePrompt && status.textContent.includes('Recheck before saving'), 'reset follows defaults, disables itself and restores toggle focus');
-    togglePrompt.click();
-    assert(prompt.value === draft && !resetPrompt.disabled, 'recheck undoes reset before save');
-    prompt.value = '  \n ';
-    prompt.dispatchEvent(new Event('input', { bubbles: true }));
-    assert(!form.checkValidity() && prompt.getAttribute('aria-invalid') === 'true' && status.textContent.includes('Enter'), 'blank custom invalid and explained inline');
-    assert(!resetPrompt.disabled, 'invalid draft still allows reset');
-    resetPrompt.click();
-    assert(form.checkValidity() && submittedPrompt() === '' && resetPrompt.disabled, 'blank override can return to default');
-    togglePrompt.click();
-    const namedPrompt = form.elements.namedItem(promptName);
-    namedPrompt.value = registered.get('summaryPromptOverride').default;
-    namedPrompt.dispatchEvent(new Event('change', { bubbles: true }));
-    assert(!togglePrompt.checked && prompt.readOnly && prompt.value === DEFAULT_SUMMARY_PROMPT && form.checkValidity() && submittedPrompt() === '' && resetPrompt.disabled, 'global Reset Defaults named input change restores automatic mode');
-    assert(pendingValues() === otherValues && password.value === 'synthetic-key' && clearKey.checked === clear, 'all other pending values untouched');
-    assert(JSON.stringify(settings) === beforeSettings, 'saved settings untouched');
-  }
-  for (const width of [320, 390, 1280]) {
-    form.style.width = `${width}px`;
-    for (const control of [prompt, togglePrompt.labels[0], status]) {
-      assert(control.getBoundingClientRect().width <= width && control.scrollWidth <= control.clientWidth, 'prompt group fits narrow and wide forms');
-    }
-  }
-  assert(togglePrompt.labels[0].getBoundingClientRect().height >= 44 && getComputedStyle(togglePrompt).outlineStyle === 'solid', 'checkbox touch target and visible keyboard focus');
-  form.style.width = '';
-  clearKey.checked = false;
-  assert(!submits && !writes && calls === beforeCalls && JSON.stringify(localStorage) === beforeLocal && JSON.stringify(await cache.exportData()) === beforeCache, 'toggles never submit, write settings, credentials or cache, or request');
-  form.removeEventListener('submit', watchSubmit);
-  selectProcessor(false);
-  const liveFetch = globalThis.fetch;
-  let testRequest;
-  globalThis.fetch = async (url, options) => {
-    testRequest = { url, key: options.headers.Authorization, body: JSON.parse(options.body) };
-    return reply(structured(requestData(options).sections));
-  };
-  try {
-    togglePrompt.click();
-    prompt.value = 'Pending custom style';
-    prompt.dispatchEvent(new Event('input', { bubbles: true }));
-    effort.value = 'xhigh';
-    effort.dispatchEvent(new Event('change', { bubbles: true }));
-    connection.click();
-    selectProcessor(true, true);
-    await until(() => connection.getAttribute('aria-disabled') === 'false');
-    assert(!connection.disabled, 'connection test is enabled again after completion');
-    assert(testRequest?.url === endpoint.value && testRequest.key === 'Bearer synthetic-key' && testRequest.body.model === model.value && testRequest.body.reasoning_effort === 'xhigh' && testRequest.body.messages[0].content === effectiveSummaryPrompt(DEFAULT_SUMMARY_PROMPT), 'one-pass test uses unsaved values');
-    assert(form.querySelector('[data-psh-test] [role="status"]').textContent.startsWith('Connection successful'), 'designation change does not invalidate test');
-    assert(!hasProviderKey(endpoint.value) && settings.processHere === false && settings.reasoningEffort === '', 'test does not save key, designation or effort');
-    connection.click();
-    effort.value = 'max';
-    effort.dispatchEvent(new Event('change', { bubbles: true }));
-    await until(() => connection.getAttribute('aria-disabled') === 'false');
-    assert(form.querySelector('[data-psh-test] [role="status"]').textContent.includes('Settings changed'), 'effort change invalidates in-flight test');
-  } finally { globalThis.fetch = liveFetch; }
-  togglePrompt.click();
-  assert(![...new FormData(form).values()].includes(password.value), 'key excluded from native form data');
-  form.addEventListener('submit', () => {
-    settings.summaryPromptOverride = submittedPrompt();
-    settings.processHere = optIn.checked;
-    settings.model = model.value;
-    settings.reasoningEffort = effort.value;
-    settings.providerUrl = endpoint.value;
+  assert(phone.contentWindow.getComputedStyle(phoneForm.querySelector('button.form-group')).display === 'flex', 'menu button that is itself a form group uses flex');
+  assert(phoneForm.querySelector('[data-core]').getBoundingClientRect().height < 44, 'core button sizing remains untouched');
+  phone.remove();
+
+  // Render the shipped template with the small subset of Handlebars used in it.
+  const markup = await new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open('GET', '../templates/ai-config.hbs');
+    request.onload = () => resolve(request.responseText);
+    request.onerror = reject;
+    request.send();
   });
-  form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-  assert(hasProviderKey(endpoint.value) && settings.processHere === true && settings.model === 'unsaved-model' && settings.reasoningEffort === 'max', 'same-submit URL, model, effort, key and designation saved together');
+  const tokens = markup.split(/(\{\{[^}]+\}\})/);
+  function parse() {
+    const result = [];
+    while (tokens.length) {
+      const token = tokens.shift();
+      if (/^{{(?:else|\/)/.test(token)) return [result, token === '{{else}}'];
+      const block = /^{{#(if|each) (\w+)}}$/.exec(token);
+      if (block) {
+        const [yes, alternate] = parse();
+        result.push([block[1], block[2], yes, alternate ? parse()[0] : []]);
+      } else result.push(token);
+    }
+    return [result];
+  }
+  const [template] = parse();
+  function render(nodes, context, parent) {
+    return nodes.map(node => {
+      if (typeof node === 'string') return node.replace(/{{(\.\.\/)?(\w+)}}/g, (_, up, key) => (up ? parent : context)[key] ?? '');
+      const [kind, key, yes, no] = node;
+      return kind === 'each' ? context[key].map(value => render(yes, value, context)).join('') : render(context[key] ? yes : no, context, parent);
+    }).join('');
+  }
+  const mount = async (kind = 'provider') => {
+    const app = new (menus.get(kind).type)();
+    app.id = `fixture-${kind}`;
+    app.element = document.createElement('section');
+    app.element.className = 'psh-ai-config';
+    app.element.innerHTML = render(template, await app._prepareContext());
+    document.body.append(app.element);
+    return { app, form: app.element.querySelector('form'), ready: app._onRender() };
+  };
+  const close = async ({ app }) => { await app._preClose(); app.element.remove(); };
+  const ctl = (win, name) => win.form.querySelector(`[data-config="${name}"]`);
+  const field = (win, name) => win.form.querySelector(`[data-field="${name}"]`);
+  const set = (node, value, event = 'input') => { node.value = value; node.dispatchEvent(new Event(event, { bubbles: true })); };
+  const status = win => ctl(win, 'status').textContent;
+  const save = async win => { ctl(win, 'save').click(); await until(() => /^Saved /.test(status(win))); };
+  const open = async kind => { const win = await mount(kind); await win.ready; return win; };
   settings.processHere = false;
-  form.remove();
-  form = settingsForm();
-  assert(!form.querySelector('#psh-prompt-override').checked && form.querySelector('#summary-prompt').value === DEFAULT_SUMMARY_PROMPT && summaryPrompt('future default') === 'future default', 'unrelated save follows future defaults; non-designated GM can configure');
-  password = form.querySelector('input[type=password]');
-  assert(!password.value && !form.outerHTML.includes('synthetic-key'), 'saved key never rendered');
-  form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-  assert(hasProviderKey(settings.providerUrl), 'blank save preserves existing key');
-  const editedUrl = form.elements.namedItem('pf2e-chat-card-clarity.providerUrl');
-  const testButton = form.querySelector('#psh-test-connection');
-  assert(testButton.labels.length === 1 && testButton.labels[0].textContent.trim() === 'Provider connection' && testButton.textContent.trim() === 'Test Connection', 'connection button has visible label and action text');
-  password.value = 'pending-key';
-  editedUrl.value = 'https://changed.invalid/chat';
-  editedUrl.dispatchEvent(new Event('input', { bubbles: true }));
-  assert(!password.value && form.querySelector('#psh-key-status').textContent.includes('cleared'), 'URL edit clears pending key and explains why');
-  assert(hasProviderKey(settings.providerUrl), 'URL edit preserves stored key until submit');
-  const originalFetch = globalThis.fetch;
-  let tested;
-  globalThis.fetch = async (url, options) => {
-    tested = { url, authorization: options.headers.Authorization };
-    return reply(structured(requestData(options).sections));
-  };
-  try {
-    testButton.click();
-    await until(() => testButton.getAttribute('aria-disabled') === 'false');
-    assert(tested?.url === editedUrl.value && !tested.authorization, 'test after URL edit sends neither pending nor stored key');
-  } finally { globalThis.fetch = originalFetch; }
-  password.value = 'another-pending-key';
-  editedUrl.value = 'https://changed-again.invalid/chat';
-  editedUrl.dispatchEvent(new Event('change', { bubbles: true }));
-  assert(!password.value, 'change-only URL event clears pending key');
-  password.value = 'reset-pending-key';
-  form.reset();
-  await Promise.resolve();
-  assert(!password.value && hasProviderKey(settings.providerUrl), 'form reset clears pending key without changing stored key');
-  password.value = 'save-pending-key';
-  editedUrl.value = 'https://save.invalid/chat';
-  editedUrl.dispatchEvent(new Event('input', { bubbles: true }));
-  form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-  assert(!hasProviderKey(editedUrl.value) && !hasProviderKey(settings.providerUrl), 'save after URL edit does not transfer pending key');
-  editedUrl.value = settings.providerUrl;
-  editedUrl.dispatchEvent(new Event('input', { bubbles: true }));
-  password.value = 'synthetic-key';
-  form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-  password.value = 'synthetic-cancelled';
-  form.remove();
-  form = settingsForm();
-  assert(hasProviderKey(settings.providerUrl), 'closing without submit preserves key');
-  form.querySelector('#psh-clear-key').checked = true;
-  form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-  assert(!hasProviderKey(settings.providerUrl), 'non-designated GM can clear their key on submit');
-  form.remove();
-  // Model Foundry v14's save-all-named-values behavior for the prompt setting.
-  const openPrompt = () => {
-    const opened = settingsForm();
-    opened.addEventListener('submit', event => {
-      event.preventDefault();
-      settings.summaryPromptOverride = new FormData(opened).get(promptName);
-      onSummaryPromptChange();
-    });
-    return opened;
-  };
-  const checkbox = () => form.querySelector('#psh-prompt-override');
-  const textarea = () => form.querySelector('#summary-prompt');
-  const edit = text => {
-    textarea().value = text;
-    textarea().dispatchEvent(new Event('input', { bubbles: true }));
-  };
-  const reopen = () => { form.remove(); form = openPrompt(); };
+  refreshSharing();
+  let win = await open();
+  const beforeCache = JSON.stringify(await cache.exportData()), beforeCalls = calls, beforeLocal = JSON.stringify(localStorage), beforeWrites = writes;
+  const editPrompt = text => set(field(win, 'summaryPromptOverride'), text);
+  const prompt = () => field(win, 'summaryPromptOverride');
+  const toggle = () => ctl(win, 'override');
   const versions = ['future default A', 'future default B'];
   const follows = () => versions.every(text => summaryPrompt(text) === text);
-  form = openPrompt();
-  form.requestSubmit();
-  assert(follows(), 'save-all while off never pins');
-  checkbox().click();
-  form.requestSubmit();
-  assert(versions.every(text => summaryPrompt(text) === DEFAULT_SUMMARY_PROMPT), 'save untouched opt-in pins across versions');
-  reopen();
-  assert(checkbox().checked && !textarea().readOnly && !form.querySelector('#psh-prompt-reset').disabled, 'matching default stays explicitly checked with reset enabled on reopen');
-  edit('Edited\nstyle: [rules] & "quotes".');
-  checkbox().click();
-  form.reset();
-  await Promise.resolve();
-  assert(checkbox().checked && textarea().value === DEFAULT_SUMMARY_PROMPT && JSON.parse(new FormData(form).get(promptName)) === DEFAULT_SUMMARY_PROMPT, 'native reset restores saved checked state and submitted value');
-  edit('   ');
-  form.requestSubmit();
-  assert(summaryPrompt(versions[0]) === DEFAULT_SUMMARY_PROMPT, 'native submit blocks invalid blank instead of unpinning');
-  edit('Unsaved custom');
-  reopen();
-  assert(textarea().value === DEFAULT_SUMMARY_PROMPT, 'closing discards pending edits');
-  const customDraft = 'Custom\nstyle: [rules] & "quotes".';
-  edit(customDraft);
-  form.requestSubmit();
-  reopen();
-  assert(checkbox().checked && textarea().value === customDraft && summaryPrompt() === customDraft, 'edited prompt survives native save and reopen');
-  const savedReset = form.querySelector('#psh-prompt-reset');
-  assert(!savedReset.disabled, 'saved custom override enables reset');
-  savedReset.click();
-  assert(!checkbox().checked && savedReset.disabled && summaryPrompt() === customDraft, 'reset of saved override is pending until explicit save');
-  form.requestSubmit();
-  reopen();
-  assert(!checkbox().checked && textarea().readOnly && follows(), 'explicit revert resumes following defaults');
-  checkbox().click();
-  assert(textarea().value === DEFAULT_SUMMARY_PROMPT, 'later opt-in seeds current default instead of discarded text');
-  form.reset();
-  await Promise.resolve();
-  assert(!checkbox().checked && textarea().readOnly && new FormData(form).get(promptName) === '', 'native reset restores unchecked state');
-  form.remove();
-  settings.summaryPrompt = customDraft;
-  settings.summaryPromptOverride = 'legacy';
-  assert(summaryPrompt() === customDraft, 'legacy custom effective before opening');
-  form = openPrompt();
-  assert(checkbox().checked && textarea().value === customDraft && settings.summaryPromptOverride === 'legacy', 'legacy custom shown without write');
-  checkbox().click();
-  form.requestSubmit();
-  reopen();
-  assert(!checkbox().checked && follows() && settings.summaryPrompt === customDraft, 'saved off never reimports old custom');
-  assert(calls === beforeCalls, 'all prompt saves and resets make no requests');
-  form.remove();
+  const reopen = async () => { await close(win); win = await open(); };
+  const draft = ' Custom style\n\nUse fragments: "yes" & [rules]. ';
+  assert(ctl(win, 'scope').textContent === 'This browser' && !ctl(win, 'save').disabled && !isDesignatedGM(), 'provider opens before opt-in');
+  assert(prompt().readOnly && !toggle().checked && prompt().value === DEFAULT_SUMMARY_PROMPT && prompt().labels.length === 1 && ctl(win, 'reset').disabled, 'default prompt has label and starts read-only');
+  const effort = field(win, 'reasoningEffort');
+  assert([...effort.options].map(option => option.textContent).join('|') === 'Provider default|Low|Medium|High|Extra High|Maximum', 'native effort options and labels');
+  for (const width of [320, 1280]) {
+    win.app.element.style.width = `${width}px`;
+    for (const control of [prompt(), toggle(), effort, field(win, 'providerUrl'), field(win, 'model'), ctl(win, 'key')]) {
+      control.focus();
+      assert(control.labels.length === 1 && document.activeElement === control && control.getBoundingClientRect().width <= width, `labeled, focusable ${control.id} fits ${width}px`);
+    }
+  }
+  win.app.element.style.width = '';
+  for (const clear of [false, true]) {
+    const key = ctl(win, 'key'); key.value = 'synthetic-key'; ctl(win, 'clear').checked = clear;
+    toggle().click(); editPrompt(draft);
+    const promptStatus = ctl(win, 'prompt-status'), announcements = new MutationObserver(() => {});
+    announcements.observe(promptStatus, { childList: true, characterData: true, subtree: true });
+    editPrompt(draft + '!'); editPrompt(draft);
+    assert(!announcements.takeRecords().length, 'unchanged prompt status is not announced again');
+    announcements.disconnect();
+    toggle().focus(); toggle().click();
+    assert(prompt().readOnly && prompt().value === DEFAULT_SUMMARY_PROMPT && promptStatus.textContent.includes('Recheck'), 'uncheck offers undo');
+    await win.app._onRender();
+    assert(win.form.querySelectorAll('[data-config="override"]').length === 1, 'repeated render binds one set of controls');
+    toggle().click();
+    assert(prompt().value === draft && document.activeElement === toggle(), 'recheck restores multiline draft and focus');
+    ctl(win, 'reset').click();
+    assert(prompt().readOnly && ctl(win, 'reset').disabled && document.activeElement === toggle(), 'reset returns focus and follows defaults');
+    toggle().click(); assert(prompt().value === draft, 'undo reset before saving');
+    editPrompt(' ');
+    assert(!win.form.checkValidity() && prompt().getAttribute('aria-invalid') === 'true', 'blank draft is invalid and identified');
+    ctl(win, 'reset').click();
+    assert(win.form.checkValidity() && key.value === 'synthetic-key' && ctl(win, 'clear').checked === clear, 'prompt reset preserves other drafts');
+  }
+  assert(writes === beforeWrites && calls === beforeCalls && JSON.stringify(localStorage) === beforeLocal && JSON.stringify(await cache.exportData()) === beforeCache, 'opening and resets do not write or request');
+  win.form.reset();
+  assert(!ctl(win, 'key').value && !toggle().checked, 'native reset discards unsaved key and prompt');
+  await save(win); assert(follows(), 'unrelated provider save follows future defaults');
+  toggle().click(); await save(win);
+  assert(versions.every(text => summaryPrompt(text) === DEFAULT_SUMMARY_PROMPT), 'untouched pin holds across future defaults');
+  await reopen();
+  assert(toggle().checked && !ctl(win, 'reset').disabled, 'pinned default stays explicit on reopen');
+  editPrompt('Abandoned'); toggle().click(); win.form.reset();
+  assert(toggle().checked && prompt().value === DEFAULT_SUMMARY_PROMPT, 'native reset restores saved pinned prompt');
+  editPrompt(' '); ctl(win, 'save').click();
+  assert(summaryPrompt() === DEFAULT_SUMMARY_PROMPT && JSON.parse(settings.summaryPromptOverride) === DEFAULT_SUMMARY_PROMPT, 'invalid submit does not erase saved pin');
+  editPrompt('Unsaved custom'); await reopen(); assert(prompt().value === DEFAULT_SUMMARY_PROMPT, 'close discards drafts');
+  editPrompt(draft); await save(win); await reopen();
+  assert(prompt().value === draft && settings.summaryPromptOverride === JSON.stringify(draft), 'exact multiline draft survives saving and reopen');
+  ctl(win, 'reset').click(); assert(summaryPrompt() === draft, 'reset is only a draft until Save');
+  await save(win); await reopen(); assert(!toggle().checked && follows(), 'saved reset follows future defaults');
+  settings.summaryPrompt = draft; settings.summaryPromptOverride = 'legacy'; await reopen();
+  assert(toggle().checked && prompt().value === draft && settings.summaryPromptOverride === 'legacy', 'legacy prompt opens without migration write');
+  ctl(win, 'reset').click(); await save(win);
+  assert(follows() && settings.summaryPrompt === draft, 'explicit reset does not reimport legacy prompt');
+
+  const endpoint = field(win, 'providerUrl'), model = field(win, 'model'), key = ctl(win, 'key'), test = ctl(win, 'test');
+  const sharedHttpProvider = 'http://provider.invalid:8080/v1/chat/completions';
+  const savedLocalUrl = settings.providerUrl;
+  set(endpoint, sharedHttpProvider);
+  ctl(win, 'save').click();
+  assert(status(win).includes('HTTPS or local loopback HTTP') && settings.providerUrl === savedLocalUrl, 'browser-local editor rejects non-loopback HTTP');
+  const editedEndpoint = 'https://edited.invalid/chat';
+  set(endpoint, editedEndpoint); set(model, 'unsaved-model'); set(field(win, 'reasoningEffort'), 'xhigh', 'change');
+  set(key, 'synthetic-key'); toggle().click(); editPrompt('Pending custom style');
+  assert(!key.name && !new FormData(win.form).has('key') && ![...new FormData(win.form).values()].includes(key.value), 'key never enters FormData');
+  let request, startTest, releaseTest, gate;
+  globalThis.fetch = async (url, options) => {
+    request = { url, authorization: options.headers.Authorization, body: JSON.parse(options.body) };
+    startTest?.(); await gate;
+    return reply(structured(requestData(options).sections));
+  };
+  try {
+    const begin = async () => {
+      gate = new Promise(resolve => { releaseTest = resolve; });
+      const started = new Promise(resolve => { startTest = resolve; });
+      test.click(); await started;
+    };
+    await begin();
+    settings.processHere = true; refreshSharing();
+    assert(test.disabled && key.value === 'synthetic-key', 'designation change does not clear test draft');
+    releaseTest(); await until(() => !test.disabled);
+    assert(status(win).startsWith('Connection successful') && request.url === editedEndpoint && request.authorization === 'Bearer synthetic-key' && request.body.model === 'unsaved-model' && request.body.reasoning_effort === 'xhigh' && request.body.messages[0].content === effectiveSummaryPrompt(DEFAULT_SUMMARY_PROMPT), 'one-pass test uses draft connection and synthetic default prompt');
+    assert(!hasProviderKey(editedEndpoint) && settings.reasoningEffort === '', 'test does not save credentials or settings');
+    await begin(); set(field(win, 'reasoningEffort'), 'max', 'change'); releaseTest();
+    await until(() => !test.disabled); assert(status(win).includes('Settings changed'), 'effort edit invalidates in-flight test feedback');
+    toggle().click(); await save(win);
+    assert(hasProviderKey(editedEndpoint) && settings.model === 'unsaved-model' && settings.reasoningEffort === 'max' && settings.processHere, 'Save provider writes only owned settings and explicit key');
+    assert(!new FormData(oldForm).has(`${moduleId}.providerUrl`) && !new FormData(oldForm).has(`${moduleId}.summaryPromptOverride`), 'previously opened main settings cannot overwrite provider or prompt');
+    settings.processHere = false; refreshSharing(); await reopen();
+    assert(!ctl(win, 'key').value && !win.form.outerHTML.includes('synthetic-key'), 'saved key never renders');
+    await save(win); assert(hasProviderKey(editedEndpoint), 'blank save preserves key at the same URL');
+    set(ctl(win, 'key'), 'pending-key'); set(field(win, 'providerUrl'), 'https://changed.invalid/chat');
+    assert(!ctl(win, 'key').value && ctl(win, 'key-status').textContent.includes('cleared') && hasProviderKey(editedEndpoint), 'URL edit clears draft key only');
+    ctl(win, 'test').click(); await until(() => !ctl(win, 'test').disabled);
+    assert(request.url === 'https://changed.invalid/chat' && !request.authorization, 'neither saved nor draft key transfers to the new URL');
+    set(ctl(win, 'key'), 'pending-change'); set(field(win, 'providerUrl'), 'https://other.invalid/chat', 'change');
+    assert(!ctl(win, 'key').value, 'change-only URL edit clears key');
+    set(ctl(win, 'key'), 'reset-pending'); win.form.reset();
+    assert(!ctl(win, 'key').value && hasProviderKey(editedEndpoint), 'native reset clears draft key only');
+    set(field(win, 'providerUrl'), 'file:///invalid'); set(ctl(win, 'key'), 'invalid-pending');
+    const before = writes;
+    ctl(win, 'save').click(); assert(writes === before && hasProviderKey(editedEndpoint), 'invalid endpoint cannot write settings or credentials');
+    await reopen(); assert(hasProviderKey(editedEndpoint), 'closing preserves saved key');
+    ctl(win, 'clear').click(); await save(win); assert(!hasProviderKey(editedEndpoint), 'GM can clear local key without opt-in');
+    set(field(win, 'model'), ''); await save(win); assert(settings.model === '', 'blank model can save for cache-only use');
+  } finally { globalThis.fetch = liveFetch; }
+  await close(win);
+  assert(calls === beforeCalls, 'provider settings save/reset never request');
+
+  win = await open('limits');
+  assert(!isDesignatedGM() && ctl(win, 'save').textContent === 'Save limits' && !ctl(win, 'test'), 'limits open before opt-in, without a test action');
+  const timeout = field(win, 'requestTimeout');
+  set(timeout, 181); const beforeInvalid = writes;
+  ctl(win, 'save').click(); assert(!timeout.checkValidity() && writes === beforeInvalid, 'local limits validated before writes');
+  set(timeout, 60); set(field(win, 'concurrency'), 3); await save(win);
+  assert(settings.concurrency === 3 && !new FormData(oldForm).has(`${moduleId}.concurrency`), 'old settings form cannot overwrite limits');
+  await close(win);
+  oldForm.remove();
+
+  // Shared windows use a test double only: full PUT, ownership, role and stale-scope checks.
+  const server = { providerUrl: sharedHttpProvider, model: 'saved-model', reasoningEffort: '', summaryPrompt: '',
+    requestTimeout: 60, retryOnce: true, concurrency: 2, rpm: 0, maxTokens: 0, maxCost: 0, inputPrice: 0, outputPrice: 0, maxMinutes: 0 };
+  const sharedUrl = 'https://settings.invalid';
+  settings.backend = 'shared'; settings.serviceUrl = sharedUrl;
+  let admin = true, failLoad = false, getGate, startGet, putGate, startPut;
+  const requests = [];
+  globalThis.fetch = async (url, options) => {
+    const path = new URL(url).pathname, body = options.body && JSON.parse(options.body);
+    assert(new URL(url).origin === sharedUrl, 'request stays at the saved service URL');
+    requests.push([options.method, path, body]);
+    if (options.method === 'GET') {
+      startGet?.(); await getGate;
+      if (failLoad) throw new Error('synthetic network failure');
+    }
+    if (options.method === 'PUT') {
+      assert([new URL(sharedHttpProvider).origin, 'https://other-provider.invalid'].includes(new URL(body.providerUrl).origin), 'mock service enforces its provider origin allowlist');
+      startPut?.(); await putGate;
+      assert(admin && !('admin' in body) && !('hasKey' in body) && Object.keys(server).every(key => key in body), 'full allowlisted projection without metadata');
+      for (const name of Object.keys(server)) server[name] = body[name];
+    }
+    return Response.json(path === '/v1/test' ? {} : { ...server, admin, hasKey: true, notASetting: 'drop' });
+  };
+  const noToken = await open();
+  assert(status(noToken).includes('Open Spell Cache') && ctl(noToken, 'save').disabled && requests.length === 0, 'missing token is explained without a request');
+  await close(noToken); saveToken(sharedUrl, 'synthetic-admin-token');
+  failLoad = true;
+  const offline = await open('limits');
+  assert(status(offline).includes('Local network access') && ctl(offline, 'save').disabled, 'network failure gives inline recovery guidance');
+  await close(offline); failLoad = false;
+  admin = false;
+  const readOnly = await open();
+  assert(field(readOnly, 'model').value === server.model && field(readOnly, 'model').matches(':disabled') && ctl(readOnly, 'test').disabled && status(readOnly).includes('read-only'), 'use-only token loads values read-only');
+  await close(readOnly); admin = true;
+  const provider = await open(), limits = await open('limits');
+  assert(ctl(provider, 'scope').textContent.includes('affects all connected campaigns') && ctl(provider, 'test').textContent === 'Test saved provider' && !requests.some(([method]) => method !== 'GET'), 'shared scope clear and opening only loads settings');
+  const sharedEndpoint = field(provider, 'providerUrl');
+  assert(provider.form.querySelector(`#${sharedEndpoint.getAttribute('aria-describedby')}`)?.textContent.includes('HTTP is unencrypted'), 'shared editor warns about unencrypted HTTP');
+  for (const [url, message] of [
+    ['ftp://provider.invalid/chat', 'HTTP or HTTPS'],
+    ['http://user@provider.invalid/chat', 'credentials or a fragment'],
+    ['http://@provider.invalid/chat', 'credentials or a fragment'],
+    [`${sharedHttpProvider}#`, 'credentials or a fragment'],
+    ['http:///chat', 'valid provider URL']
+  ]) {
+    const before = requests.length;
+    set(sharedEndpoint, url);
+    ctl(provider, 'save').click();
+    assert(status(provider).includes(message) && requests.length === before, `shared editor rejects ${url} before contacting service`);
+  }
+  set(sharedEndpoint, sharedHttpProvider);
+  set(field(provider, 'model'), 'new-model'); set(field(limits, 'concurrency'), 8);
+  ctl(provider, 'test').click(); await until(() => !ctl(provider, 'test').disabled);
+  assert(requests.at(-1)[1] === '/v1/test' && !Object.keys(requests.at(-1)[2]).length, 'shared test sends no draft');
+  // Keep the first PUT pending while the other window attempts to save.
+  let releasePut;
+  putGate = new Promise(resolve => { releasePut = resolve; });
+  const blocked = new Promise(resolve => { startPut = resolve; });
+  ctl(provider, 'save').click(); await blocked;
+  ctl(limits, 'save').click(); assert(status(limits).includes('in progress'), 'overlapping saves cannot start a second merge');
+  releasePut(); await until(() => status(provider).startsWith('Saved'));
+  assert(server.providerUrl === sharedHttpProvider && server.model === 'new-model', 'shared model-only save preserves the existing allowlisted HTTP URL');
+  await save(limits);
+  assert(server.model === 'new-model' && server.concurrency === 8 && !requests.at(-1)[2].notASetting && settings.model === '', 'shared merges preserve other window settings without changing local ones');
+  set(ctl(provider, 'key'), 'unbound-key'); set(field(provider, 'providerUrl'), 'https://other-provider.invalid/chat');
+  await save(provider);
+  assert(!requests.at(-1)[2].key, 'shared draft API key never transfers on URL edit');
+  const putCount = () => requests.filter(([method]) => method === 'PUT').length;
+  const beforeStale = putCount();
+  admin = false; ctl(limits, 'save').click(); await until(() => status(limits).includes('read-only'));
+  assert(putCount() === beforeStale, 'fresh read checks admin before PUT');
+  admin = true;
+  await close(provider); await close(limits);
+  for (const [name, change, restore] of [
+    ['service URL', () => { settings.serviceUrl = 'https://different.invalid'; registered.get('serviceUrl').onChange(); }, () => { settings.serviceUrl = sharedUrl; }],
+    ['backend, changed and reverted', () => {
+      settings.backend = 'local'; registered.get('backend').onChange();
+      settings.backend = 'shared'; registered.get('backend').onChange();
+    }, () => {}],
+    ['identity', () => { game.user = { ...gmUser, id: 'other-gm' }; }, () => { game.user = gmUser; }],
+    ['role', () => { gmUser.isGM = false; hooks.get('updateUser')(gmUser, { role: 1 }); }, () => { gmUser.isGM = true; }]
+  ]) {
+    const stale = await open();
+    let releaseGet;
+    getGate = new Promise(resolve => { releaseGet = resolve; });
+    let started = false;
+    startGet = () => { started = true; };
+    ctl(stale, 'save').click();
+    await until(() => started).catch(() => { throw new Error(`${name}: ${status(stale)}`); });
+    change(); releaseGet();
+    await until(() => status(stale).includes('Close and reopen'));
+    assert(putCount() === beforeStale && ctl(stale, 'save').disabled, `changing ${name} during GET prevents stale PUT`);
+    await close(stale); restore();
+    getGate = startGet = undefined;
+  }
+  globalThis.fetch = liveFetch;
+  settings.backend = 'local'; settings.serviceUrl = ''; saveToken(sharedUrl, '', true);
+  }
+  // Spell Cache owns location and credentials, even before processor opt-in.
+  {
+    const markup = await new Promise((resolve, reject) => {
+      const request = new XMLHttpRequest();
+      request.open('GET', '../templates/cache-menu.hbs');
+      request.onload = () => resolve(request.responseText);
+      request.onerror = reject;
+      request.send();
+    });
+    const shipped = document.createElement('template');
+    shipped.innerHTML = markup;
+    const panel = shipped.content.querySelector('[data-cache-settings]');
+    const saved = { backend: settings.backend, serviceUrl: settings.serviceUrl, processHere: settings.processHere };
+    const slot = `pf2e-chat-card-clarity.serviceToken.${JSON.stringify([game.world.id, gmUser.id])}`;
+    const savedToken = localStorage.getItem(slot);
+    const base = 'https://spell-cache.invalid', secret = 'synthetic-cache-token';
+    const before = writes, requests = [];
+    const restoreLocation = values => {
+      Object.assign(settings, values);
+      registered.get('serviceUrl').onChange(); // Both location settings share this hook.
+    };
+    let app;
+    const open = async () => {
+      app = new CacheMenu();
+      app.element = document.createElement('section');
+      app.element.append(panel.cloneNode(true));
+      document.body.append(app.element);
+      await app._onRender();
+    };
+    const close = async () => { await app._preClose(); app.element.remove(); };
+    const node = selector => app.element.querySelector(selector);
+    const set = (selector, value) => {
+      const control = node(selector);
+      control.value = value;
+      control.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    const action = name => CacheMenu.DEFAULT_OPTIONS.actions[name].call(app, new Event('click'), node(`[data-action="${name}"]`));
+    const status = () => node('[data-value="connection-status"]').textContent;
+    const backend = '[data-field="backend"]', url = '[data-field="serviceUrl"]', token = '#psh-service-token';
+    const test = () => action('testConnection'), save = () => action('saveConnection');
+    const unchanged = () => writes === before && settings.backend === 'local' && settings.serviceUrl === '' && !localStorage.getItem(slot);
+    try {
+      globalThis.fetch = async (url, options) => {
+        requests.push([url, options.method, options.headers.Authorization]);
+        return Response.json({ admin: true });
+      };
+      localStorage.removeItem(slot);
+      restoreLocation({ backend: 'local', serviceUrl: '', processHere: false });
+      await open();
+      const context = await app._prepareContext();
+      assert(context.gm && !context.allowed && !node('[data-cache-settings]').hidden && node(backend).value === 'local', 'GM can configure Spell Cache before opt-in');
+      set(backend, 'shared');
+      assert(!node('[data-shared-connection]').hidden && unchanged() && !requests.length, 'selecting shared only changes the draft');
+      set(url, `${base}/v1`);
+      await save();
+      assert(status().includes('Enter a base URL') && unchanged() && !requests.length, 'invalid shared URL cannot save or make requests');
+      set(url, base); set(token, secret);
+      await test();
+      assert(status().includes('Connection successful') && unchanged() && requests.length === 1, 'testing shared access does not save settings or token');
+      await save();
+      assert(status().includes('Cache settings saved') && writes === before + 2 && settings.backend === 'shared' && settings.serviceUrl === base, 'explicit save applies the shared location');
+      await close(); await open();
+      assert(node(backend).value === 'shared' && node(url).value === base && !node(token).value && !app.element.innerHTML.includes(secret), 'reopen shows saved location without echoing token');
+      await test();
+      assert(status().includes('Connection successful') && writes === before + 2, 'reopened test uses saved token without writing settings');
+      set(backend, 'local'); await save();
+      assert(writes === before + 3 && settings.backend === 'local' && settings.serviceUrl === base && JSON.parse(localStorage.getItem(slot))?.token === secret, 'saving local retains the shared URL and token');
+      set(backend, 'shared'); set(url, 'https://denied.invalid'); set(token, 'denied-token');
+      game.user = { ...gmUser, isGM: false };
+      await save(); await test();
+      assert(!(await app._prepareContext()).gm && writes === before + 3 && settings.backend === 'local' && settings.serviceUrl === base && JSON.parse(localStorage.getItem(slot))?.token === secret, 'non-GM cannot apply a previously open GM draft');
+      const access = [`${base}/v1/settings`, 'GET', `Bearer ${secret}`];
+      assert(JSON.stringify(requests) === JSON.stringify([access, access]), 'only draft and saved token access checks run, no AI requests');
+    } finally {
+      if (app) await close();
+      game.user = gmUser;
+      if (savedToken === null) localStorage.removeItem(slot); else localStorage.setItem(slot, savedToken);
+      restoreLocation(saved);
+      globalThis.fetch = liveFetch;
+      writes = before;
+    }
+  }
   settings.processHere = true;
   settings.model = 'synthetic';
   settings.reasoningEffort = '';

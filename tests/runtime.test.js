@@ -215,8 +215,7 @@ test('test connection uses current values, never sends a saved key to a differen
 });
 
 test('Foundry settings and hooks register only on supported version, with opt-in defaults', async () => {
-  const once = new Map(), on = new Map(), settings = new Map();
-  let menu;
+  const once = new Map(), on = new Map(), settings = new Map(), menus = [];
   globalThis.Hooks = { once: (name, cb) => once.set(name, cb), on: (name, cb) => on.set(name, cb) };
   globalThis.foundry = {
     applications: { api: { ApplicationV2: class {}, HandlebarsApplicationMixin: Base => Base } },
@@ -224,7 +223,7 @@ test('Foundry settings and hooks register only on supported version, with opt-in
   };
   globalThis.game = {
     release: { generation: 14 }, system: { id: 'pf2e', version: '9.0.0' },
-    settings: { register: (_, key, config) => settings.set(key, config), registerMenu: (_, key, config) => { menu = { key, config }; } }
+    settings: { register: (_, key, config) => settings.set(key, config), registerMenu: (_, key, config) => menus.push({ key, ...config }) }
   };
   try {
     await import('../scripts/main.js');
@@ -270,7 +269,13 @@ test('Foundry settings and hooks register only on supported version, with opt-in
     assert.deepEqual(Object.keys(settings.get('reasoningEffort').choices), ['', 'low', 'medium', 'high', 'xhigh', 'max']);
     assert.equal(settings.get('reasoningEffort').type, String);
     assert.equal(settings.has('key'), false);
-    assert.equal(menu.config.restricted, true);
+    assert.deepEqual(menus.map(({ key, label, restricted }) => [key, label, restricted]).sort(), [
+      ['cache', 'Open Spell Cache', true], ['limits', 'Configure Processing Limits', true], ['provider', 'Configure AI Provider', true]
+    ]);
+    assert.equal(menus.find(menu => menu.key === 'cache').type, (await import('../scripts/menu.js')).CacheMenu);
+    for (const key of ['backend', 'serviceUrl', 'providerUrl', 'model', 'reasoningEffort', 'summaryPromptOverride', 'requestTimeout', 'retryOnce', 'concurrency', 'rpm', 'maxTokens', 'maxCost', 'inputPrice', 'outputPrice', 'maxMinutes']) {
+      assert.equal(settings.get(key).config, false, key);
+    }
     assert.equal(on.has('renderChatMessageHTML'), true);
     assert.equal(on.has('createChatMessage'), false);
     once.get('ready')();

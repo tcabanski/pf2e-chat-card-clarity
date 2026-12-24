@@ -1,6 +1,39 @@
 <section class="psh-cache-content">
-  {{#if allowed}}
-    <section data-cache-controls>
+  {{#if gm}}
+    <section data-cache-settings>
+      <h2>Cache settings</h2>
+      <div class="form-group psh-setting">
+        <label for="psh-cache-location">Cache location</label>
+        <div class="form-fields">
+          <select id="psh-cache-location" data-field="backend" aria-describedby="psh-cache-location-hint">
+            <option value="local">This browser (local)</option>
+            <option value="shared">Shared server (central)</option>
+          </select>
+        </div>
+        <p class="hint" id="psh-cache-location-hint">Summaries are stored in this browser or on the shared server. Switching does not copy summaries.</p>
+      </div>
+      <div data-shared-connection hidden>
+        <div class="form-group psh-setting">
+          <label for="psh-service-url">Shared server base URL</label>
+          <div class="form-fields"><input id="psh-service-url" data-field="serviceUrl" type="text" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="psh-service-url-hint"></div>
+          <p class="hint" id="psh-service-url-hint">Use HTTPS (HTTP for loopback only). Omit credentials, query strings, fragments, /v1 and the trailing slash.</p>
+        </div>
+        <div class="form-group psh-setting">
+          <label for="psh-service-token">Shared server token (this browser only)</label>
+          <div class="form-fields"><input id="psh-service-token" type="password" autocomplete="new-password" spellcheck="false" aria-describedby="psh-service-token-status"></div>
+          <p class="hint" id="psh-service-token-status" data-value="token-status"></p>
+          <label class="psh-check"><input id="psh-service-clear" type="checkbox"> Forget the saved token on save</label>
+        </div>
+        <div class="psh-actions"><button id="psh-service-test" type="button" data-action="testConnection">Test shared connection</button></div>
+        <p class="hint">Testing checks access without saving or making AI requests.</p>
+      </div>
+      <div class="psh-actions"><button type="button" data-action="saveConnection">Save cache settings</button></div>
+      <p class="psh-status" data-value="connection-draft" role="status" aria-atomic="true"></p>
+      <p class="psh-status" data-value="connection-status" role="status" aria-atomic="true" tabindex="-1"></p>
+    </section>
+    <p data-value="access" role="status"></p>
+    {{#if allowed}}
+    <section data-cache-controls hidden>
       <h2>Spell compendium jobs</h2>
       <p>Job location: <strong data-value="backend"></strong>. Scan checks the cache without AI requests.</p>
       <p data-value="job-lifetime"></p>
@@ -19,7 +52,7 @@
       <p class="hint">AI requests may cost money. Force reprocess includes cached spells. A sample helps estimate the remaining cost and time.</p>
       <p class="psh-status" data-value="process-status" role="status" aria-atomic="true" tabindex="-1"></p>
     </section>
-    <section data-cache-controls>
+    <section data-cache-controls hidden>
       <h2>Recent jobs</h2>
       <label class="psh-field" for="psh-recent-job">Select job</label>
       <select id="psh-recent-job" data-jobs data-idle><option value="">No jobs loaded</option></select>
@@ -49,7 +82,7 @@
         </div>
       </div>
     </section>
-    <section data-cache-controls>
+    <section data-cache-controls hidden>
       <h2>Browser cache files</h2>
       <p>Local cached summaries: <strong data-value="count">—</strong>. This cache spans worlds in this browser on this Foundry server.</p>
       <div class="psh-actions">
@@ -70,8 +103,8 @@
       </div>
       <p class="psh-status" data-value="files-status" role="status" aria-atomic="true" tabindex="-1"></p>
     </section>
-    <p data-value="access" role="status"></p>
+    {{/if}}
   {{else}}
-    <p>Only the selected GM session can manage the cache. Enable cache management in Module Settings, save changes, then reopen this menu. AI configuration is not required for cache access.</p>
+    <p>Only GMs can access Spell Cache.</p>
   {{/if}}
 </section>

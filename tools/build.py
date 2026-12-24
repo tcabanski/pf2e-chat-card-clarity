@@ -20,8 +20,10 @@ FILES = (
     'scripts/remote.js',
     'scripts/jobs.js',
     'scripts/menu.js',
+    'scripts/config.js',
     'styles/highlighter.css',
     'templates/cache-menu.hbs',
+    'templates/ai-config.hbs',
 )
 REPO = 'tcabanski/pf2e-chat-card-clarity'
 

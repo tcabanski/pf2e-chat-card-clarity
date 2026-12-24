@@ -1,12 +1,12 @@
-# PF2e Chat Card Clarity — v0.6.0 public test prerelease
+# PF2e Chat Card Clarity — v0.6.1 public test prerelease
 
 AI-assisted combat reference summaries for **spell chat cards only**. Summaries are displayed without editing chat documents or removing the original spell controls. Supports Foundry VTT **v14** and Pathfinder Second Edition **8.x** (integration based on PF2e 8.7.2). This is a public test prerelease, not verified in a live Foundry deployment.
 
 ## Install or update
 
-Once published, use the [v0.6.0 manifest](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.6.0/module.json) in Foundry's Setup → Add-on Modules → Install Module, or download [module.zip](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.6.0/module.zip). Enable the module in your PF2e world. No other Foundry modules required.
+Once published, use the [v0.6.1 manifest](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.6.1/module.json) in Foundry's Setup → Add-on Modules → Install Module, or download [module.zip](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.6.1/module.zip). Enable the module in your PF2e world. No other Foundry modules required.
 
-**Updating:** Keep the existing module installed. Foundry's Check Updates follows the stable manifest; use the specific test release manifest above for this prerelease.
+**Updating:** Keep the existing module installed. Foundry's Check Updates follows the stable manifest; use the specific test release manifest above for this prerelease. The v0.6.1 module works with the existing v0.6.0 Go server; no server upgrade is required.
 
 ```text
 https://raw.githubusercontent.com/tcabanski/pf2e-chat-card-clarity/main/module.json
@@ -24,24 +24,29 @@ To see original text in your own chat, turn off **Show spell summaries in my cha
 
 ## GMs: choose a backend
 
-Open Configure Settings → PF2e Chat Card Clarity. Local is the default; a shared service is optional. Using either backend for cached summaries does not require enabling AI or configuring a model.
+In **Configure Settings → PF2e Chat Card Clarity**, set **Spell summary visibility**, **Manage summaries in this GM session**, **Request AI results for new spells**, and opt-in local diagnostic logging. Three GM-only buttons in these settings open separate windows:
 
-- **Local:** The GM's browser uses its IndexedDB summary cache and, for generation, sends requests directly to an OpenAI-compatible provider. No additional server required. Homebrew stays local by default.
-- **Shared:** An independently hosted, single-tenant service stores summaries and runs persistent jobs, optionally contacting a configured provider on your behalf. Multiple eligible GM browsers can use the same cache. For the recommended Linux Docker Compose + Tailscale Serve setup, follow [tailnet setup and startup](server/TAILNET.md) (no Caddy required); see [service deployment and recovery](server/README.md) for details. Choose shared only if you trust the service operator with the spells you submit.
+- **Open Spell Cache** opens cache settings and management jobs. Set **Cache location** to **This browser (local)** or **Shared server (central)**, then select **Save cache settings**.
+- **Configure AI Provider** and **Configure Processing Limits** each open their own window with their own save. Both use the saved cache location, not unsaved changes in Spell Cache. In shared mode, each window loads server settings when opened and requires an admin token to edit them.
+
+GMs can configure these settings before opting in with **Manage summaries in this GM session**. Cache and job management require that opt-in. Using either cache does not require enabling AI or configuring a model.
+
+- **This browser (local)** (default): The GM's browser uses its local IndexedDB cache and sends generation requests directly to an OpenAI-compatible provider. No additional server is required. Homebrew stays local by default.
+- **Shared server:** A separately hosted, single-tenant service provides a central cache and runs persistent jobs, optionally contacting the configured provider. Multiple eligible GM browsers can use the same cache. Follow [tailnet setup and startup](server/TAILNET.md) for the recommended Docker Compose + Tailscale Serve setup (no Caddy required); see [service deployment and recovery](server/README.md) for details. Choose shared only if you trust the service operator with the spells you submit.
 
 Set **Manage summaries in this GM session** on each participating GM's client. This is required in both modes and does not itself enable automatic AI requests. Choose world visibility, save settings and use one active browser/tab per GM. Foundry elects an eligible GM using `getDesignatedUser` (role, then internal ID), including for cache-only sharing. If that GM disconnects, another eligible GM can serve future requests. Different local caches or backend selections can yield different results. Only the designated GM makes automatic shared requests; failover does not guarantee exactly-once processing.
 
 ### Local configuration
 
-For AI generation, enter the full OpenAI-compatible **Chat completions URL** (for example, `https://example.invalid/v1/chat/completions`), model and optional API key. Use HTTPS or HTTP loopback, no redirects. The provider must allow browser CORS from your Foundry origin. **Test Connection** uses unsaved local form values and synthetic input, not spells; it may incur provider charges.
+With **This browser (local)** saved, open **Configure AI Provider** to enter the full OpenAI-compatible **Chat completions URL** (for example, `https://example.invalid/v1/chat/completions`), **Provider model**, and optional API key. Use HTTPS or HTTP loopback, no redirects. The provider must allow browser CORS from your Foundry origin. **Test Connection** uses current draft values and synthetic input, not spells; it may incur provider charges. Select **Save provider**. Use **Configure Processing Limits** and **Save limits** to set limits separately.
 
 ### Shared configuration
 
 On a trusted Linux host with Docker Compose and Tailscale, follow [TAILNET.md](server/TAILNET.md) to check existing services first. From the source checkout root, the cache-only startup command is `./server/start.sh https://foundry.example.com` (replace with the exact Foundry origin). For AI generation, supply the trusted provider origin(s) as a second argument. Use [Tailscale Serve](server/TAILNET.md#3-enable-tailnet-https-service-only) for automatic tailnet HTTPS without exposing the HTTP listener.
 
-Set **Cache and AI location** to **Shared server**. Enter **Shared server base URL** (absolute `https://…` or HTTP loopback, no trailing slash or `/v1` suffix) and **Shared server token (this browser only)**. Use the actual address reachable from the GM's browser, not a container hostname. HTTPS Foundry pages normally need HTTPS service access to avoid mixed-content restrictions. Set the exact Foundry page origin on the service for CORS. If prompted, allow browser local/private network access for that trusted Foundry origin. Use **Test shared connection** and **Save Changes**.
+Select **Open Spell Cache** and set **Cache location** to **Shared server (central)**. Enter **Shared server base URL** (absolute `https://…` or HTTP loopback, no trailing slash or `/v1` suffix) and **Shared server token (this browser only)**. Use the actual address reachable from the GM's browser, not a container hostname. HTTPS Foundry pages normally need HTTPS service access to avoid mixed-content restrictions. Set the exact Foundry page origin on the service for CORS. If prompted, allow browser local/private network access for that trusted Foundry origin. Use **Test shared connection**, then **Save cache settings**.
 
-Both the admin token and optional use-only token must be at least 32 characters long. The admin token permits provider configuration, testing and cache imports. The use-only token generated by default also permits starting billable jobs and retrying them, without administrative access. Give either token only to trusted GMs. With an admin token saved, reopen settings, expand **Shared server AI configuration**, and select **Load server settings**. Enter the full **Chat completions URL** on an origin allowed by `CLARITY_PROVIDER_ORIGINS`, **Model**, optional key and job limits. Select **Save server settings** before **Test saved server provider** (uses synthetic input and may incur charges). The service exposes whether a provider key is saved, never its value. Settings apply to the entire shared server, including all connected campaigns. Local provider credentials are never sent to the shared service. A service/network error does not trigger paid local fallback.
+Both the admin token and optional use-only token must be at least 32 characters long. The admin token permits provider configuration, testing and cache imports. The use-only token generated by default also permits starting billable jobs and retrying them, without administrative access. Give either token only to trusted GMs. With the shared location and admin token saved, open **Configure AI Provider**. Enter the full **Chat completions URL** on an origin allowed by `CLARITY_PROVIDER_ORIGINS`, **Provider model**, and optional key. Select **Save provider** before using **Test saved provider**, which tests the saved settings with synthetic input and may incur charges. Use **Configure Processing Limits** and **Save limits** to set job limits separately. The service exposes whether a provider key is saved, never its value. These settings apply to the entire shared server, including all connected campaigns. Local provider credentials are never sent to the shared service. A service/network error does not trigger paid local fallback.
 
 ### Model, prompt and controls
 
@@ -59,7 +64,7 @@ The summary prompt follows the built-in default unless explicitly overridden. Lo
 
 ### Limits and cost
 
-Provider controls are local client settings for the local backend, shared administrative settings for the shared backend. Check them before submitting jobs:
+Review **Configure Processing Limits** before submitting jobs. Limits are local client settings for **This browser (local)** and shared administrative settings for **Shared server (central)**:
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -96,7 +101,7 @@ Use Node.js 22+ and Python 3.10+; no `npm install` needed.
 
 ```sh
 npm test
-python3 tools/build.py --version 0.6.0
+python3 tools/build.py --version 0.6.1
 ```
 
 The build runs local module checks and packages only the explicit module runtime allowlist. If Chromium is already installed, `node tests/browser-check.mjs` additionally checks DOM, IndexedDB and job behavior in a disposable browser profile (set `CHROMIUM` if needed). The optional Go service is built separately from `server/`.
@@ -106,7 +111,7 @@ The build runs local module checks and packages only the explicit module runtime
 Publication requires separate explicit authorization and authenticated `gh`. Increment the numeric version beyond all previous GitHub version tags, including prereleases. Keep `module.json`, `package.json` and tagged download URL in sync. Test/build, review the commit on a release staging branch and push without advancing `main`. From a clean staging checkout:
 
 ```sh
-bash tools/release.sh --publish 0.6.0
+bash tools/release.sh --publish 0.6.1
 ```
 
 The script rebuilds, checks remote tags, creates a tag for the exact checkout commit and publishes a GitHub prerelease with the manifest and module ZIP in `tcabanski/pf2e-chat-card-clarity`. Retain earlier tags when renaming the repository. Verify both assets before advancing `main`; if publication fails, inspect the draft/release rather than overwriting a published version.

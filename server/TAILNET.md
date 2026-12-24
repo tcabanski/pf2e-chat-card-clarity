@@ -1,6 +1,8 @@
-# Shared cache on your tailnet — v0.6.0 public test prerelease
+# Shared cache on your tailnet — v0.6.1 public test prerelease
 
-The recommended setup is a trusted Linux host with Docker Engine, Docker Compose v2, OpenSSL, curl and Tailscale already installed. Use a complete v0.6.0 source checkout (including `server/`), not just the Foundry module ZIP. Tailscale Serve terminates HTTPS automatically; no Caddy or public port forwarding is required.
+The v0.6.1 Foundry module works with the existing v0.6.0 Go server. No server upgrade is required. If your shared service is already running, go to [Connect Foundry](#4-connect-foundry).
+
+The recommended setup is a trusted Linux host with Docker Engine, Docker Compose v2, OpenSSL, curl and Tailscale already installed. For a new server setup, use a complete source checkout (including `server/`), not just the Foundry module ZIP. Tailscale Serve terminates HTTPS automatically; no Caddy or public port forwarding is required.
 
 ## 1. Check existing services
 
@@ -48,10 +50,10 @@ Use the HTTPS base URL shown for the new route, including its port, without a tr
 
 In **Configure Settings → PF2e Chat Card Clarity** on the participating GM browser:
 
-1. Set **Cache and AI location** to **Shared server** and enable **Manage summaries in this GM session**.
-2. Enter the Serve HTTPS URL in **Shared server base URL** and the appropriate token in **Shared server token (this browser only)**. Use **Test shared connection**, then **Save Changes**.
+1. Select **Open Spell Cache** and set **Cache location** to **Shared server (central)**.
+2. Enter the Serve HTTPS URL in **Shared server base URL** and the appropriate token in **Shared server token (this browser only)**. Use **Test shared connection**, then **Save cache settings**.
 3. If the browser prompts for local/private network access, allow it for the trusted **Foundry page origin** (not just the cache service hostname). If denied, check the Foundry site's browser permissions and retry. CORS and valid HTTPS alone do not override browser local network restrictions.
-4. For cache-only use, keep **Request AI results for new spells** off. To configure generation, save an admin token, reopen settings, expand **Shared server AI configuration**, then **Load server settings**. Enter the full allowlisted **Chat completions URL**, model, optional provider key and limits. **Save server settings** affects every connected campaign. **Test saved server provider** sends synthetic text and may cost money. Save a use-only token for ordinary use when done.
-5. Open **Spell Cache** to import or copy compatible v4 entries (admin required) or to scan and deliberately submit jobs. See the [module guide](../README.md) for limitations and [service documentation](README.md#data-backups-and-upgrades) for sensitive volume backup and recovery.
+4. For cache-only use, keep **Request AI results for new spells** off. To configure generation, save an admin token in **Spell Cache**. **Configure AI Provider** and **Configure Processing Limits** open separate windows, load shared settings on open, and save separately. Enter the full allowlisted **Chat completions URL**, **Provider model**, and optional provider key, then select **Save provider**. Use **Save limits** in **Configure Processing Limits**. Server settings affect every connected campaign. **Test saved provider** uses the saved settings and synthetic text and may cost money. Save a use-only token for ordinary use when done.
+5. Configuration is available before opt-in. Enable **Manage summaries in this GM session** to manage the cache and jobs in **Spell Cache**, including importing or copying compatible v4 entries (admin required), scanning and deliberately submitting jobs. See the [module guide](../README.md) for limitations and [service documentation](README.md#data-backups-and-upgrades) for sensitive volume backup and recovery.
 
 This is a test prerelease, not a claim of verified live deployment.

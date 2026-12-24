@@ -1,4 +1,6 @@
-# Chat Card Clarity shared service — v0.6.0 public test prerelease
+# Chat Card Clarity shared service — v0.6.1 public test prerelease guide
+
+The v0.6.1 Foundry module works with the existing v0.6.0 Go server. No server upgrade is required.
 
 Optional single-tenant backend for the Foundry module. Cached summaries can be used without configuring an AI provider. One Go process hosts the HTTP(S) API, bbolt settings/cache/job records, and embedded NATS JetStream with file storage and an in-process client (no broker listener). No separate database, broker or Caddy container is required.
 
@@ -21,7 +23,7 @@ For a GM browser on the Docker host itself, the loopback URL `http://127.0.0.1:8
 | `CLARITY_PORT` | Host loopback port, default 8080; container port remains 8080 |
 | `COMPOSE_PROJECT_NAME` | Default `chat-card-clarity`; override for isolated Compose resources, using a separate free host port |
 
-Origins consist of scheme, hostname and port (if non-default), not paths, queries or trailing slashes. For a full provider URL `https://api.example.invalid/v1/chat/completions`, allow `https://api.example.invalid`. The provider URL is configured in Foundry's shared server AI settings, but the request is made by the Go server. A trusted HTTP provider can be allowed explicitly; its traffic is unencrypted. The supplied Compose network does not automatically join other stacks, and a provider at `localhost` would mean inside the service container. Use a trusted route reachable from the container. Do not disable certificate verification for HTTPS providers.
+Origins consist of scheme, hostname and port (if non-default), not paths, queries or trailing slashes. For a full provider URL `https://api.example.invalid/v1/chat/completions`, allow `https://api.example.invalid`. With **Shared server (central)** saved in **Spell Cache**, set the **Chat completions URL** in **Configure AI Provider** and select **Save provider**. The Go server makes the request. A trusted HTTP provider can be allowed explicitly; its traffic is unencrypted. The supplied Compose network does not automatically join other stacks, and a provider at `localhost` would mean inside the service container. Use a trusted route reachable from the container. Do not disable certificate verification for HTTPS providers.
 
 For custom deployments outside the recommended Serve path, the executable supports `CLARITY_DATA` (default `/data`), `CLARITY_LISTEN` (default `:8080`), and both `CLARITY_TLS_CERT` and `CLARITY_TLS_KEY` for direct TLS. The supplied Compose file fixes the data/listen settings and does not forward TLS paths; custom direct TLS would require explicit private certificate mounts and configuration. Keep plaintext listeners away from remote clients.
 
@@ -57,7 +59,7 @@ To update after backing up, rerun `./server/start.sh` from the new checkout root
 - **Service startup or health failure:** Check the chosen project, free loopback port, private env file and volume permissions. After unsetting inherited variables and selecting the correct project/port as above, `docker compose --env-file .chat-card-clarity.env logs --tail=50 clarity` may help. Keep logs private; never publish resolved Compose configuration, container environment or authorization headers.
 - **Browser connection failure:** Check the service HTTPS URL, tailnet access, certificate trust, local network permission and exact Foundry CORS origin. Shared mode requires a secure Foundry browser context (HTTPS or loopback HTTP) for Web Crypto SHA-256. Verify existing Serve routes before making any changes. See [TAILNET.md](TAILNET.md).
 - **401/403:** Check the saved token for the exact service URL and its role. Changing URL requires entering the appropriate token again. Rotate credentials privately and update affected browsers.
-- **Provider test fails:** Check the saved full URL, provider origin allowlist, container reachability, CA trust, key, model and reasoning effort support. The test sends synthetic text and may cost money. There is no automatic paid local fallback on shared service errors.
-- **Missing summaries or uncertain jobs:** Check **Cache and AI location**, **Manage summaries in this GM session**, chat permissions, correct project/volume and job status before retrying. A lost connection does not establish that a provider call failed.
+- **Provider test fails:** **Test saved provider** in **Configure AI Provider** tests the saved shared provider. Check the saved full URL, provider origin allowlist, container reachability, CA trust, key, model and reasoning effort support. The test sends synthetic text and may cost money. There is no automatic paid local fallback on shared service errors.
+- **Missing summaries or uncertain jobs:** Check the saved **Cache location** in **Spell Cache**, **Manage summaries in this GM session**, chat permissions, correct project/volume and job status before retrying. A lost connection does not establish that a provider call failed.
 
-These instructions describe the v0.6.0 test prerelease; they do not establish successful live Foundry, provider, container or tailnet testing.
+These instructions describe the v0.6.1 module test prerelease; they do not establish successful live Foundry, provider, container or tailnet testing.
