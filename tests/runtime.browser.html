@@ -194,6 +194,8 @@ try {
   settings.processHere = false;
   refreshSharing();
   let win = await open();
+  assert(win.form.matches('.standard-form') &&
+    ['test', 'save', 'reset'].every(name => ctl(win, name).closest('.form-footer')), 'shipped AI form uses native standard-form and footer actions');
   const beforeCache = JSON.stringify(await cache.exportData()), beforeCalls = calls, beforeLocal = JSON.stringify(localStorage), beforeWrites = writes;
   const editPrompt = text => set(field(win, 'summaryPromptOverride'), text);
   const prompt = () => field(win, 'summaryPromptOverride');
@@ -432,6 +434,12 @@ try {
     const shipped = document.createElement('template');
     shipped.innerHTML = markup;
     const panel = shipped.content.querySelector('[data-cache-settings]');
+    const content = shipped.content.querySelector('.psh-cache-content');
+    assert(content.matches('section.standard-form') && panel.closest('.standard-form') === content &&
+      [...content.querySelectorAll('button')].every(button => button.type === 'button' && button.closest('.form-footer')),
+      'shipped cache panel uses native standard-form and non-submit footer actions');
+    assert(![...document.styleSheets[0].cssRules].some(rule => /\bcanvas(?:text)?\b/i.test(rule.cssText)),
+      'module CSS does not override native theme with Canvas or CanvasText');
     const saved = { backend: settings.backend, serviceUrl: settings.serviceUrl, processHere: settings.processHere };
     const slot = `pf2e-chat-card-clarity.serviceToken.${JSON.stringify([game.world.id, gmUser.id])}`;
     const savedToken = localStorage.getItem(slot);

@@ -9,8 +9,6 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  color: CanvasText;
-  background-color: Canvas;
 }
 
 @media (max-width: 520px) {
@@ -39,256 +37,91 @@
   overflow-wrap: anywhere;
 }
 
-.psh-cache-content > section:not(:first-child) {
-  border-top: 1px solid var(--color-border-light-tertiary, currentColor);
-  padding-block: 8px;
-}
-
-.psh-cache-content h2 {
-  font-size: 1.1em;
-  margin: 0 0 8px;
-}
-
-.psh-cache-content .psh-field {
-  display: block;
-  margin-block: 8px;
-}
-
-.psh-cache-content input:not([type="checkbox"]) {
-  display: block;
-  width: 100%;
+:is(.psh-cache-content, :is(.psh-ai-config, .psh-cache-dialog) .window-content)
+:is(fieldset, .form-group, .form-fields, input, select, textarea, button) {
   min-width: 0;
   max-width: 100%;
-  margin-top: 4px;
-  box-sizing: border-box;
 }
 
-:is(.psh-cache-content, .psh-ai-config) .psh-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+:is(.psh-cache-content, :is(.psh-ai-config, .psh-cache-dialog) .window-content) button,
+:is(.psh-ai-config, .psh-cache-dialog) .window-content,
+#settings-config :is(.psh-setting button, button.psh-setting) {
+  overflow-wrap: anywhere;
 }
 
-.psh-cache-dialog .dialog-buttons,
-.psh-cache-dialog .form-footer {
-  flex-wrap: wrap;
-}
-
-:is(.psh-cache-content, .psh-ai-config .window-content, .psh-cache-dialog .window-content) button {
-  flex: 1 1 9rem;
+:is(.psh-cache-content, :is(.psh-ai-config, .psh-cache-dialog) .window-content) button,
+#settings-config :is(.psh-setting button, button.psh-setting) {
   height: auto;
-  min-height: 44px;
-  min-width: 0;
-  max-width: 100%;
   white-space: normal;
-  padding-block: 4px;
 }
 
-:is(.psh-cache-content, .psh-ai-config) :is(button, input:not([type="checkbox"], [type="range"]), select, textarea):not(:disabled),
-.psh-cache-dialog .window-content button:not(:disabled) {
-  color: CanvasText;
-  background-color: Canvas;
-  border: 1px solid currentColor;
-  text-shadow: none;
+.psh-cache-dialog .dialog-buttons { flex-wrap: wrap; }
+.psh-cache-content progress, .psh-ai-config textarea { width: 100%; }
+
+:is(.psh-ai-config .window-content, .psh-cache-content) .form-group:has(> .form-fields > input[type="checkbox"]:only-child) {
+  flex-flow: row wrap;
+  align-items: center;
+  > label { flex: 1; width: auto; min-width: 0; }
+  > .form-fields { flex: none; width: auto; }
 }
 
-.psh-cache-content summary,
-:is(.psh-cache-content, .psh-cache-dialog, .psh-ai-config) :is(input:not([type="checkbox"], [type="range"]), select) {
-  min-height: 44px;
+:is(.psh-ai-config .window-content, .psh-cache-content) p:empty:not(.hint) {
+  position: absolute; /* Keep live regions mounted without a flex gap. */
+  margin: 0;
 }
-
-.psh-cache-content progress {
-  display: block;
-  width: 100%;
-  height: 1rem;
-  accent-color: #237a43;
-}
-
-:is(.psh-cache-content, .psh-cache-dialog, .psh-ai-config, .psh-setting) .hint {
-  color: inherit;
-}
-
-.psh-cache-content [data-value="provider-status"]:empty { display: none; }
 
 .psh-cache-content .psh-counts {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 4px 8px;
-  margin: 8px 0;
+}
+.psh-cache-content .psh-counts dd { margin: 0; text-align: end; }
+.psh-cache-content [data-failures] { max-height: 12rem; overflow-y: auto; }
+
+:is(.psh-cache-content, .psh-ai-config) [hidden], .psh-setting[hidden], [data-psh-scope][hidden] {
+  display: none !important;
 }
 
-.psh-counts dd {
-  margin: 0;
-  text-align: end;
-  font-variant-numeric: tabular-nums;
-}
-
-:is(.psh-cache-content, .psh-ai-config) .psh-status {
-  margin: 8px 0 0;
-}
-
-:is(.psh-cache-content, .psh-ai-config) .psh-status:empty {
-  margin: 0;
-}
-
-.psh-setting :is(input, textarea, select, button):focus-visible,
-:is(.psh-cache-content, .psh-ai-config) :is(input, textarea, select, button):focus-visible,
-.psh-cache-dialog button:focus-visible {
+:is(.psh-cache-content, :is(.psh-ai-config, .psh-cache-dialog) .window-content, .psh-setting)
+:is(input, select, textarea, button, summary, [tabindex]):focus-visible,
+button.psh-setting:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 2px;
 }
 
-.psh-setting {
+#settings-config .psh-setting {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-
-#settings-config .psh-setting.psh-preference > :is(label, .hint) {
-  color: inherit;
-}
-
-#settings-config :is(.psh-setting button, button.psh-setting) {
-  min-width: 0;
-  max-width: 100%;
-  height: auto;
-  padding-block: 4px;
-  line-height: normal;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-.psh-setting [data-psh-sharing-status]:empty {
-  display: none;
-}
-
-.psh-setting range-picker {
-  min-width: 0;
-  max-width: 100%;
-  flex-wrap: wrap;
-}
-
-.psh-setting range-picker input[type="range"] {
-  flex: 1 1 8rem;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.psh-setting range-picker input[type="number"] {
-  flex: 0 1 5rem;
-  min-width: 0;
-  max-width: 100%;
-  box-sizing: border-box;
-  font-size: 14px;
-}
-
-.psh-setting[data-psh-prompt] {
-  flex-flow: column nowrap;
-  align-items: stretch;
-}
-
-.psh-setting[data-psh-prompt] > :is(label, .form-fields, .hint) {
-  width: 100%;
-  min-width: 0;
-  flex: 0 1 auto;
-}
-
-.psh-setting[data-psh-prompt] textarea {
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  max-width: 100%;
-  height: auto;
-  min-height: 6em;
-  resize: vertical;
-  overflow-wrap: anywhere;
-}
-
-.psh-setting[data-psh-prompt] .form-fields {
-  flex-direction: column;
-  align-items: stretch;
-}
-
-.psh-setting .psh-prompt-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.psh-setting .psh-prompt-toggle {
-  display: flex;
-  flex: 1 1 12rem;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  min-height: 44px;
-  cursor: pointer;
-  overflow-wrap: anywhere;
-}
-
-.psh-setting .psh-prompt-actions button {
-  flex: 0 1 auto;
-  width: auto;
-  min-width: 0;
-  max-width: 100%;
-  min-height: 44px;
-  height: auto;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-.psh-setting .psh-prompt-actions button:focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: 2px;
-}
+#settings-config .psh-setting [data-psh-sharing-status]:empty { display: none; }
 
 @media (max-width: 700px) {
-  .psh-setting range-picker input[type="number"] {
-    font-size: 16px;
-  }
-  .psh-setting[data-psh-prompt] textarea {
-    font-size: 16px;
-  }
   .form-group.psh-setting:not(button) {
     flex-flow: column nowrap;
     align-items: stretch;
-    min-width: 0;
-    overflow-wrap: anywhere;
   }
-  .psh-setting > label,
-  .psh-setting > .form-fields,
-  .psh-setting > .hint {
+  .psh-setting > :is(label, .form-fields, .hint) {
     flex: 0 1 auto;
     width: 100%;
     min-width: 0;
   }
-  .psh-setting :is(input, select, button) {
-    min-width: 0;
-    max-width: 100%;
-    min-height: 44px;
-  }
-  .psh-setting input:is([type="text"], [type="password"]),
-  .psh-setting button,
-  #settings-config button.psh-setting {
-    width: 100%;
-  }
-  #settings-config :is(.psh-setting button, button.psh-setting) {
-    box-sizing: border-box;
-    min-height: 44px !important; /* Keep the tap target above Foundry's compact button sizing. */
-    flex: 0 0 auto;
-  }
+  #settings-config button.psh-setting { width: 100%; }
   #settings-config button.form-group.psh-setting {
     display: flex;
     align-items: center;
     justify-content: center;
   }
-  .psh-setting button {
-    height: auto;
-    white-space: normal;
-  }
-  .psh-setting input[type="checkbox"] {
-    min-width: 44px;
+}
+
+@media (max-width: 700px), (any-pointer: coarse) {
+  :is(.psh-cache-content, :is(.psh-ai-config, .psh-cache-dialog) .window-content, .psh-setting)
+  :is(input, select, textarea, button, summary) { min-height: 44px; }
+  :is(.psh-cache-content, .psh-ai-config .window-content, .psh-setting)
+  :is(input, select, textarea) { font-size: 16px; }
+  :is(.psh-cache-content, .psh-ai-config .window-content, .psh-setting) input[type="checkbox"] { min-width: 44px; }
+  .psh-cache-content summary { align-content: center; }
+  #settings-config :is(.psh-setting button, button.psh-setting) {
+    min-height: 44px !important; /* Keep the tap target above Foundry's compact button sizing. */
   }
 }
 
@@ -319,90 +152,6 @@
   #settings-config:has(section.tab.active[data-tab="pf2e-chat-card-clarity"] .psh-setting) .main > .categories {
     min-width: 0;
     min-height: 0;
-  }
-}
-
-@media (any-pointer: coarse) {
-  .psh-setting :is(input, select, button, textarea),
-  .psh-cache-content button,
-  .psh-cache-content input,
-  .psh-cache-dialog button {
-    min-height: 44px;
-    font-size: 16px;
-  }
-  .psh-setting input[type="checkbox"] { min-width: 44px; }
-}
-
-.psh-setting .psh-check { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; }
-.psh-setting :is(.psh-check, .psh-prompt-toggle) input[type="checkbox"] {
-  flex: none;
-  min-width: 0;
-  min-height: 0;
-  margin: 0;
-}
-.psh-cache-content select { width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }
-.psh-cache-content :is(select, summary) {
-  min-height: 44px;
-  height: auto;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-.psh-cache-content summary { cursor: pointer; align-content: center; }
-.psh-cache-content :is(select, summary):focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: 2px;
-}
-.psh-cache-content [hidden], .psh-setting[hidden], [data-psh-scope][hidden] { display: none !important; }
-.psh-cache-content [data-failures] { max-height: 12rem; overflow-y: auto; padding-inline-start: 1.5rem; }
-[data-psh-scope] { margin-block: 12px 4px; }
-:is(.psh-cache-content, .psh-ai-config) .form-group.psh-setting {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 4px;
-  margin-block: 8px;
-}
-:is(.psh-cache-content, .psh-ai-config) .psh-setting > :is(label, .form-fields, .hint) {
-  color: inherit;
-  flex: 0 1 auto;
-  min-width: 0;
-  width: 100%;
-}
-:is(.psh-cache-content, .psh-ai-config) .psh-setting :is(input:not([type="checkbox"], [type="range"]), select, textarea) {
-  box-sizing: border-box;
-  min-width: 0;
-  max-width: 100%;
-  width: 100%;
-  margin-top: 0;
-}
-.psh-ai-config [data-config="fields"] {
-  min-inline-size: 0;
-}
-.form-group.psh-setting:has(> .form-fields > input[type="checkbox"]) {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  column-gap: 8px;
-}
-.form-group.psh-setting:has(> .form-fields > input[type="checkbox"]) > label {
-  grid-area: 1 / 2;
-  align-self: stretch;
-  align-content: center;
-}
-.psh-setting > .form-fields:has(> input[type="checkbox"]) {
-  grid-area: 1 / 1;
-  width: auto;
-}
-.psh-setting > .form-fields > input[type="checkbox"] { margin: 0; }
-.psh-setting:has(> .form-fields > input[type="checkbox"]) > .hint { grid-column: 1 / -1; }
-:is(.psh-cache-content, .psh-ai-config) :is(.psh-actions, .form-fields) {
-  min-width: 0;
-  flex-wrap: wrap;
-}
-.psh-ai-config [hidden] { display: none !important; }
-@media (max-width: 700px), (any-pointer: coarse) {
-  :is(.psh-cache-content, .psh-ai-config) :is(input:not([type="checkbox"], [type="range"]), select, textarea) {
-    font-size: 16px;
-    min-height: 44px;
   }
 }
 

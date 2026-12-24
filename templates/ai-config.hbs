@@ -1,6 +1,6 @@
 <section>
   {{#if allowed}}
-  <form data-ai-config data-location="{{#if remote}}shared{{else}}local{{/if}}" autocomplete="off" novalidate>
+  <form class="standard-form" data-ai-config data-location="{{#if remote}}shared{{else}}local{{/if}}" autocomplete="off" novalidate>
     <p><strong data-config="scope"></strong></p>
     <p class="hint">Saving settings does not send an AI request. Close to discard unsaved changes.</p>
     <fieldset data-config="fields" disabled>
@@ -27,33 +27,36 @@
         <label for="{{id}}-key">Provider API key</label>
         <div class="form-fields"><input id="{{id}}-key" data-config="key" type="password" autocomplete="new-password" aria-describedby="{{id}}-key-hint {{id}}-key-status"></div>
         <p class="hint" id="{{id}}-key-hint">Optional if your provider does not require it. Leave blank to keep a saved key for the same URL only.</p>
-        <p class="psh-status" id="{{id}}-key-status" data-config="key-status" role="status" aria-atomic="true"></p>
       </div>
+      <p class="psh-status" id="{{id}}-key-status" data-config="key-status" role="status" aria-atomic="true"></p>
       <div class="psh-setting form-group">
         <label for="{{id}}-clear">Clear saved key</label>
         <div class="form-fields"><input id="{{id}}-clear" data-config="clear" type="checkbox"></div>
       </div>
-      <div class="psh-setting form-group" data-psh-prompt>
+      <div class="psh-setting form-group">
+        <label class="psh-prompt-toggle" for="{{id}}-override">Override default prompt</label>
+        <div class="form-fields"><input type="checkbox" id="{{id}}-override" data-config="override" aria-describedby="{{id}}-prompt-status"></div>
+      </div>
+      <div class="psh-prompt-actions form-footer">
+        <button type="button" class="secondary" data-config="reset" aria-describedby="{{id}}-prompt-status">Reset to default</button>
+      </div>
+      <div class="psh-setting form-group stacked" data-psh-prompt>
         <label for="{{id}}-summary-prompt">Summary prompt</label>
         <div class="form-fields">
-          <div class="psh-prompt-actions">
-            <label class="psh-prompt-toggle" for="{{id}}-override"><input type="checkbox" id="{{id}}-override" data-config="override" aria-describedby="{{id}}-prompt-status"> Override default prompt</label>
-            <button type="button" class="secondary" data-config="reset" aria-describedby="{{id}}-prompt-status">Reset to default</button>
-          </div>
           <textarea id="{{id}}-summary-prompt" data-field="summaryPromptOverride" rows="6" aria-describedby="{{id}}-prompt-hint {{id}}-prompt-status"></textarea>
         </div>
         <p class="hint" id="{{id}}-prompt-hint">Controls summary style only; rules safeguards always apply.</p>
-        <p class="psh-status" id="{{id}}-prompt-status" data-config="prompt-status" role="status" aria-atomic="true"></p>
       </div>
+      <p class="psh-status" id="{{id}}-prompt-status" data-config="prompt-status" role="status" aria-atomic="true"></p>
       {{/if}}
     </fieldset>
     {{#if provider}}
     <p class="hint" id="{{id}}-test-hint">{{#if remote}}Tests the saved server provider, not this draft.{{else}}Tests the current URL, model, reasoning effort and key without saving.{{/if}} Sends synthetic text and may cost money.</p>
     {{/if}}
-    <div class="psh-actions">
+    <footer class="psh-actions form-footer">
       {{#if provider}}<button type="button" data-config="test" aria-describedby="{{id}}-test-hint" disabled>{{#if remote}}Test saved provider{{else}}Test Connection{{/if}}</button>{{/if}}
       <button type="submit" data-config="save" disabled>{{saveLabel}}</button>
-    </div>
+    </footer>
     <p class="psh-status" data-config="status" role="status" aria-atomic="true"></p>
   </form>
   {{else}}

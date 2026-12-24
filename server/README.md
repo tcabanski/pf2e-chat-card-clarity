@@ -1,6 +1,6 @@
-# Chat Card Clarity shared service — v0.6.1 public test prerelease guide
+# Chat Card Clarity shared service — v0.6.2 public test prerelease guide
 
-The v0.6.1 Foundry module works with the existing v0.6.0 Go server. No server upgrade is required.
+The v0.6.2 Foundry module works with the existing v0.6.0 Go server. No server upgrade is required.
 
 Optional single-tenant backend for the Foundry module. Cached summaries can be used without configuring an AI provider. One Go process hosts the HTTP(S) API, bbolt settings/cache/job records, and embedded NATS JetStream with file storage and an in-process client (no broker listener). No separate database, broker or Caddy container is required.
 
@@ -62,4 +62,4 @@ To update after backing up, rerun `./server/start.sh` from the new checkout root
 - **Provider test fails:** **Test saved provider** in **Configure AI Provider** tests the saved shared provider. Check the saved full URL, provider origin allowlist, container reachability, CA trust, key, model and reasoning effort support. The test sends synthetic text and may cost money. There is no automatic paid local fallback on shared service errors.
 - **Missing summaries or uncertain jobs:** Check the saved **Cache location** in **Spell Cache**, **Manage summaries in this GM session**, chat permissions, correct project/volume and job status before retrying. A lost connection does not establish that a provider call failed.
 
-These instructions describe the v0.6.1 module test prerelease; they do not establish successful live Foundry, provider, container or tailnet testing.
+These instructions describe the v0.6.2 module test prerelease; they do not establish successful live Foundry, provider, container or tailnet testing.

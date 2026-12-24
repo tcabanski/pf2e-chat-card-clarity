@@ -1,12 +1,12 @@
-# PF2e Chat Card Clarity — v0.6.1 public test prerelease
+# PF2e Chat Card Clarity — v0.6.2 public test prerelease
 
 AI-assisted combat reference summaries for **spell chat cards only**. Summaries are displayed without editing chat documents or removing the original spell controls. Supports Foundry VTT **v14** and Pathfinder Second Edition **8.x** (integration based on PF2e 8.7.2). This is a public test prerelease, not verified in a live Foundry deployment.
 
 ## Install or update
 
-Once published, use the [v0.6.1 manifest](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.6.1/module.json) in Foundry's Setup → Add-on Modules → Install Module, or download [module.zip](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.6.1/module.zip). Enable the module in your PF2e world. No other Foundry modules required.
+Once published, use the [v0.6.2 manifest](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.6.2/module.json) in Foundry's Setup → Add-on Modules → Install Module, or download [module.zip](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.6.2/module.zip). Enable the module in your PF2e world. No other Foundry modules required.
 
-**Updating:** Keep the existing module installed. Foundry's Check Updates follows the stable manifest; use the specific test release manifest above for this prerelease. The v0.6.1 module works with the existing v0.6.0 Go server; no server upgrade is required.
+**Updating:** Keep the existing module installed. Foundry's Check Updates follows the stable manifest; use the specific test release manifest above for this prerelease. The v0.6.2 module works with the existing v0.6.0 Go server; no server upgrade is required.
 
 ```text
 https://raw.githubusercontent.com/tcabanski/pf2e-chat-card-clarity/main/module.json
@@ -101,7 +101,7 @@ Use Node.js 22+ and Python 3.10+; no `npm install` needed.
 
 ```sh
 npm test
-python3 tools/build.py --version 0.6.1
+python3 tools/build.py --version 0.6.2
 ```
 
 The build runs local module checks and packages only the explicit module runtime allowlist. If Chromium is already installed, `node tests/browser-check.mjs` additionally checks DOM, IndexedDB and job behavior in a disposable browser profile (set `CHROMIUM` if needed). The optional Go service is built separately from `server/`.
@@ -111,7 +111,7 @@ The build runs local module checks and packages only the explicit module runtime
 Publication requires separate explicit authorization and authenticated `gh`. Increment the numeric version beyond all previous GitHub version tags, including prereleases. Keep `module.json`, `package.json` and tagged download URL in sync. Test/build, review the commit on a release staging branch and push without advancing `main`. From a clean staging checkout:
 
 ```sh
-bash tools/release.sh --publish 0.6.1
+bash tools/release.sh --publish 0.6.2
 ```
 
 The script rebuilds, checks remote tags, creates a tag for the exact checkout commit and publishes a GitHub prerelease with the manifest and module ZIP in `tcabanski/pf2e-chat-card-clarity`. Retain earlier tags when renaming the repository. Verify both assets before advancing `main`; if publication fails, inspect the draft/release rather than overwriting a published version.

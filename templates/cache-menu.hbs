@@ -1,7 +1,7 @@
-<section class="psh-cache-content">
+<section class="psh-cache-content standard-form">
   {{#if gm}}
-    <section data-cache-settings>
-      <h2>Cache settings</h2>
+    <fieldset data-cache-settings>
+      <legend>Cache settings</legend>
       <div class="form-group psh-setting">
         <label for="psh-cache-location">Cache location</label>
         <div class="form-fields">
@@ -13,54 +13,63 @@
         <p class="hint" id="psh-cache-location-hint">Summaries are stored in this browser or on the shared server. Switching does not copy summaries.</p>
       </div>
       <div data-shared-connection hidden>
-        <div class="form-group psh-setting">
+        <div class="form-group stacked psh-setting">
           <label for="psh-service-url">Shared server base URL</label>
           <div class="form-fields"><input id="psh-service-url" data-field="serviceUrl" type="text" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="psh-service-url-hint"></div>
           <p class="hint" id="psh-service-url-hint">Use HTTPS (HTTP for loopback only). Omit credentials, query strings, fragments, /v1 and the trailing slash.</p>
         </div>
-        <div class="form-group psh-setting">
+        <div class="form-group stacked psh-setting">
           <label for="psh-service-token">Shared server token (this browser only)</label>
           <div class="form-fields"><input id="psh-service-token" type="password" autocomplete="new-password" spellcheck="false" aria-describedby="psh-service-token-status"></div>
           <p class="hint" id="psh-service-token-status" data-value="token-status"></p>
-          <label class="psh-check"><input id="psh-service-clear" type="checkbox"> Forget the saved token on save</label>
         </div>
-        <div class="psh-actions"><button id="psh-service-test" type="button" data-action="testConnection">Test shared connection</button></div>
+        <div class="form-group psh-setting">
+          <label class="psh-check" for="psh-service-clear">Forget the saved token on save</label>
+          <div class="form-fields"><input id="psh-service-clear" type="checkbox"></div>
+        </div>
+        <div class="psh-actions form-footer"><button id="psh-service-test" type="button" data-action="testConnection">Test shared connection</button></div>
         <p class="hint">Testing checks access without saving or making AI requests.</p>
       </div>
-      <div class="psh-actions"><button type="button" data-action="saveConnection">Save cache settings</button></div>
+      <div class="psh-actions form-footer"><button type="button" data-action="saveConnection">Save cache settings</button></div>
       <p class="psh-status" data-value="connection-draft" role="status" aria-atomic="true"></p>
       <p class="psh-status" data-value="connection-status" role="status" aria-atomic="true" tabindex="-1"></p>
-    </section>
+    </fieldset>
     <p data-value="access" role="status"></p>
     {{#if allowed}}
-    <section data-cache-controls hidden>
-      <h2>Spell compendium jobs</h2>
+    <fieldset data-cache-controls hidden>
+      <legend>Spell compendium jobs</legend>
       <p>Job location: <strong data-value="backend"></strong>. Scan checks the cache without AI requests.</p>
       <p data-value="job-lifetime"></p>
       <p data-value="provider-status" role="status"></p>
-      <div class="psh-actions">
+      <div class="psh-actions form-footer">
         <button type="button" data-action="process" data-idle>Scan missing spells</button>
         <button type="button" data-action="force" data-idle>Scan all (include cached)</button>
       </div>
       <p data-value="scan">Scan first to see totals, skipped and pending spells.</p>
-      <label class="psh-field" for="psh-job-max">Maximum spells to request (0 = all pending; job limit 5000)</label>
-      <input id="psh-job-max" data-limit data-idle type="number" min="0" max="5000" step="1" value="25">
-      <div class="psh-actions">
+      <div class="form-group stacked psh-setting">
+        <label class="psh-field" for="psh-job-max">Maximum spells to request (0 = all pending; job limit 5000)</label>
+        <div class="form-fields"><input id="psh-job-max" data-limit data-idle type="number" min="0" max="5000" step="1" value="25"></div>
+      </div>
+      <div class="psh-actions form-footer">
         <button type="button" data-action="sample" data-scan disabled>Run sample (up to 25)</button>
         <button type="button" data-action="submit" data-scan disabled>Start job</button>
       </div>
       <p class="hint">AI requests may cost money. Force reprocess includes cached spells. A sample helps estimate the remaining cost and time.</p>
       <p class="psh-status" data-value="process-status" role="status" aria-atomic="true" tabindex="-1"></p>
-    </section>
-    <section data-cache-controls hidden>
-      <h2>Recent jobs</h2>
-      <label class="psh-field" for="psh-recent-job">Select job</label>
-      <select id="psh-recent-job" data-jobs data-idle><option value="">No jobs loaded</option></select>
-      <button type="button" data-action="refresh" data-idle>Refresh jobs</button>
+    </fieldset>
+    <fieldset data-cache-controls hidden>
+      <legend>Recent jobs</legend>
+      <div class="form-group psh-setting">
+        <label class="psh-field" for="psh-recent-job">Select job</label>
+        <div class="form-fields"><select id="psh-recent-job" data-jobs data-idle><option value="">No jobs loaded</option></select></div>
+      </div>
+      <div class="form-footer"><button type="button" data-action="refresh" data-idle>Refresh jobs</button></div>
       <p data-value="job-state" role="status" aria-atomic="true">No job selected.</p>
       <div data-job-details hidden>
-        <label class="psh-field" for="psh-job-progress">Job progress (spells processed)</label>
-        <progress id="psh-job-progress" data-progress max="1" value="0"></progress>
+        <div class="form-group stacked psh-setting">
+          <label class="psh-field" for="psh-job-progress">Job progress (spells processed)</label>
+          <div class="form-fields"><progress id="psh-job-progress" data-progress max="1" value="0"></progress></div>
+        </div>
         <dl class="psh-counts" aria-label="Selected job counts">
           <dt>Total</dt><dd data-value="total">—</dd>
           <dt>Pending (includes in-flight)</dt><dd data-value="pending">—</dd>
@@ -74,35 +83,37 @@
         <p data-value="estimate"></p>
         <p data-value="reason"></p>
         <details><summary>Failure details</summary><ul data-failures></ul></details>
-        <div class="psh-actions">
+        <div class="psh-actions form-footer">
           <button type="button" data-action="pause" disabled>Pause</button>
           <button type="button" data-action="resume" disabled>Resume</button>
           <button type="button" data-action="cancel" disabled>Cancel job</button>
           <button type="button" data-action="retry" disabled>Retry failures</button>
         </div>
       </div>
-    </section>
-    <section data-cache-controls hidden>
-      <h2>Browser cache files</h2>
+    </fieldset>
+    <fieldset data-cache-controls hidden>
+      <legend>Browser cache files</legend>
       <p>Local cached summaries: <strong data-value="count">—</strong>. This cache spans worlds in this browser on this Foundry server.</p>
-      <div class="psh-actions">
+      <div class="psh-actions form-footer">
         <button type="button" data-action="export" data-idle>Export local JSON</button>
         <button type="button" data-action="clear" data-idle>Clear local cache</button>
       </div>
-      <label class="psh-field" for="psh-cache-file">Cache JSON file (up to 20 MiB)</label>
-      <input id="psh-cache-file" type="file" data-file data-idle accept=".json,application/json">
-      <button type="button" data-action="import" data-idle>Import locally (v3 or v4)</button>
-      <div data-shared-files hidden>
-        <h2>Shared server cache files</h2>
+      <div class="form-group stacked psh-setting">
+        <label class="psh-field" for="psh-cache-file">Cache JSON file (up to 20 MiB)</label>
+        <div class="form-fields"><input id="psh-cache-file" type="file" data-file data-idle accept=".json,application/json"></div>
+      </div>
+      <div class="form-footer"><button type="button" data-action="import" data-idle>Import locally (v3 or v4)</button></div>
+      <fieldset data-shared-files hidden>
+        <legend>Shared server cache files</legend>
         <p>Transfers summaries to or from the shared server. Import and migration require an admin token; existing entries are kept.</p>
-        <div class="psh-actions">
+        <div class="psh-actions form-footer">
           <button type="button" data-action="remoteExport" data-idle>Export shared JSON</button>
           <button type="button" data-action="remoteImport" data-idle>Import to shared (v4)</button>
           <button type="button" data-action="migrate" data-idle>Copy local cache to shared</button>
         </div>
-      </div>
+      </fieldset>
       <p class="psh-status" data-value="files-status" role="status" aria-atomic="true" tabindex="-1"></p>
-    </section>
+    </fieldset>
     {{/if}}
   {{else}}
     <p>Only GMs can access Spell Cache.</p>
