@@ -6,6 +6,7 @@
 <script type="module">
 import { cache, startLiveClock, onCreateMessage, onRenderMessage, processCompendium, hasProviderKey, clearCache, saveImport, onDesignationChange, refreshSharing, refreshVisibility, isDesignatedGM, onSummaryPromptChange, summaryPrompt } from '../scripts/runtime.js';
 import { spellContent as fingerprint } from '../scripts/content.js';
+import { saveToken } from '../scripts/remote.js';
 const spellContent = (item, style = summaryPrompt()) => fingerprint(item, style, settings.model, settings.reasoningEffort);
 import { showSummary, clearSummary, DEFAULT_SUMMARY_PROMPT, effectiveSummaryPrompt } from '../scripts/summary.js';
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
@@ -61,7 +62,7 @@ try {
   const hooks = new Map();
   globalThis.Hooks = { once: (name, fn) => hooks.set(name, fn), on: (name, fn) => hooks.set(name, fn) };
   globalThis.foundry = {
-    applications: { api: { ApplicationV2: class { async _onRender() {} }, HandlebarsApplicationMixin: Base => Base } },
+    applications: { api: { ApplicationV2: class { async _onRender() {} async _preClose() {} }, HandlebarsApplicationMixin: Base => Base } },
     data: { fields: { StringField: class {} } }
   };
   Object.assign(game, { release: { generation: 14 }, system: { id: 'pf2e', version: '8.7.2' } });
@@ -76,10 +77,19 @@ try {
   const { CacheMenu } = await import('../scripts/menu.js');
   const menu = new CacheMenu();
   menu.element = document.createElement('section');
-  menu.element.innerHTML = '<button data-action="clear" data-idle>Clear summaries</button>';
+  assert((await menu._prepareContext()).allowed, 'elected GM has cache menu access');
+  const menuButtons = (actions, attributes) => actions.map(action => `<button type="button" data-action="${action}" ${attributes}>${action}</button>`).join('');
+  menu.element.innerHTML = `<section data-cache-controls>
+    <input type="number" data-limit data-idle min="0" max="5000" value="0">
+    <input type="file" data-file data-idle><select data-jobs data-idle></select><ul data-failures></ul>
+    ${menuButtons(['process', 'force', 'refresh', 'clear', 'export', 'import'], 'data-idle')}
+    ${menuButtons(['pause', 'resume', 'cancel', 'retry'], 'disabled')}
+    ${menuButtons(['sample', 'submit'], 'data-scan disabled')}
+    <div data-shared-files hidden>${menuButtons(['remoteExport', 'remoteImport', 'migrate'], 'data-idle')}</div></section>`;
   document.body.append(menu.element);
   await menu._onRender();
   assert(!menu.element.querySelector('[data-action="clear"]').disabled, 'designated GM can clear summaries');
+  await menu._preClose();
   menu.element.remove();
   const settingsForm = () => {
     const form = document.createElement('form');
@@ -151,11 +161,12 @@ try {
   password.value = 'synthetic-key';
   const clearKey = form.querySelector('#psh-clear-key');
   const connection = form.querySelector('#psh-test-connection');
-  const selectProcessor = value => {
+  const selectProcessor = (value, testing = false) => {
     optIn.checked = value;
     optIn.dispatchEvent(new Event('input', { bubbles: true }));
     optIn.dispatchEvent(new Event('change', { bubbles: true }));
-    assert(!password.disabled && !clearKey.disabled && !connection.disabled && password.value === 'synthetic-key', 'designation does not gate or reset provider controls');
+    assert(!password.disabled && !clearKey.disabled && password.value === 'synthetic-key', 'designation does not gate or reset credentials');
+    assert(connection.disabled === testing && connection.getAttribute('aria-disabled') === String(testing), 'designation does not gate connection testing except while busy');
   };
   const status = form.querySelector('#psh-prompt-status');
   assert(togglePrompt.type === 'checkbox' && !togglePrompt.name && togglePrompt.labels[0].textContent.trim() === 'Override default prompt', 'one labeled native checkbox');
@@ -235,8 +246,9 @@ try {
     effort.value = 'xhigh';
     effort.dispatchEvent(new Event('change', { bubbles: true }));
     connection.click();
-    selectProcessor(true);
+    selectProcessor(true, true);
     await until(() => connection.getAttribute('aria-disabled') === 'false');
+    assert(!connection.disabled, 'connection test is enabled again after completion');
     assert(testRequest?.url === endpoint.value && testRequest.key === 'Bearer synthetic-key' && testRequest.body.model === model.value && testRequest.body.reasoning_effort === 'xhigh' && testRequest.body.messages[0].content === effectiveSummaryPrompt(DEFAULT_SUMMARY_PROMPT), 'one-pass test uses unsaved values');
     assert(form.querySelector('[data-psh-test] [role="status"]').textContent.startsWith('Connection successful'), 'designation change does not invalidate test');
     assert(!hasProviderKey(endpoint.value) && settings.processHere === false && settings.reasoningEffort === '', 'test does not save key, designation or effort');
@@ -416,15 +428,18 @@ try {
   onCreateMessage(normal); onRenderMessage(normal, document.createElement('article'));
   const nonspell = msg('nonspell', text, { item: { type: 'weapon', system: { description: { value: text } } } });
   onCreateMessage(nonspell); onRenderMessage(nonspell, card(text));
-  for (const [processHere, isGM, model] of [[false, true, 'synthetic'], [true, true, ''], [true, false, 'synthetic']]) {
+  for (const [processHere, isGM, model] of [[false, true, 'synthetic'], [true, false, 'synthetic']]) {
     settings.processHere = processHere;
     settings.model = model;
     game.user.isGM = isGM;
     refreshSharing();
     await until(() => !isDesignatedGM());
     const other = msg(`unauthorized-${processHere}-${isGM}`, text);
-    onCreateMessage(other); onRenderMessage(other, card(text));
-    for (const action of [processCompendium, clearCache, () => saveImport({ version: 3, entries: [] })]) {
+    const deniedRoot = card(text);
+    onCreateMessage(other); onRenderMessage(other, deniedRoot);
+    await pause();
+    assert(!deniedRoot.querySelector('.psh-reprocess') && !marked(deniedRoot), 'unauthorized card lacks summary actions');
+    for (const action of [processCompendium, clearCache, () => saveImport({ version: 4, entries: [] })]) {
       let denied = false;
       try { await action(); } catch (error) { denied = /elected processing GM/.test(error.message); }
       assert(denied, 'unauthorized cache operations rejected');
@@ -435,6 +450,23 @@ try {
   refreshSharing();
   await until(isDesignatedGM);
   assert(calls === 0, 'hidden, rolls and other GM do not request');
+  settings.model = '';
+  refreshSharing();
+  await until(isDesignatedGM);
+  const importedText = 'Only creatures wearing the silver insignia may cross the otherwise impassable barrier.';
+  const imported = msg('no-provider-import', importedText), importedRoot = card(importedText);
+  const importedContent = await spellContent(imported.item);
+  await saveImport({ version: 4, entries: [{ hash: importedContent.hash, summary: { sections: [{ id: 0, bullets: ['Silver insignia only.'] }] } }] });
+  onRenderMessage(imported, importedRoot);
+  await until(() => marked(importedRoot) === 'Silver insignia only.');
+  const noProvider = msg('no-provider-live', 'Only stone doors may be opened.');
+  const noProviderRoot = card('Only stone doors may be opened.');
+  onCreateMessage(noProvider); onRenderMessage(noProvider, noProviderRoot);
+  await pause();
+  assert(!importedRoot.querySelector('.psh-reprocess') && !noProviderRoot.querySelector('.psh-reprocess') && !marked(noProviderRoot) && calls === 0, 'cache-only GM displays import, never offers paid actions or requests on live miss');
+  await clearCache();
+  importedRoot.remove(); noProviderRoot.remove();
+  settings.model = 'synthetic'; refreshSharing();
   // A viewer with no processor/result stays entirely on the native card, including detached renders.
   const viewer = msg('viewer', text), viewerRoot = card(text, false), viewerHTML = viewerRoot.innerHTML;
   const getSetting = game.settings.get, getCache = cache.get;
@@ -562,14 +594,15 @@ try {
   settings.processHere = true;
   refreshSharing();
   await until(isDesignatedGM);
-  assert(await saveImport({ version: 3, entries: [] }) === 0, 'designated GM can import');
+  assert(await saveImport({ version: 4, entries: [] }) === 0, 'designated GM can import');
   await clearCache();
   assert(await cache.count() === 0, 'designated GM can clear cache');
   // Same item in compendium and live chat, with card-specific enriched controls.
   const raw = 'Only allies are permitted to pass through the barrier. Use @UUID[Compendium.pf2e.Item.Test]{Target}, @Check[reflex|dc:15]{Save}, @Damage[2d6[fire]]{Fire}, @Template[cone|distance:15]{Cone}, [[/r 1d6]]{Roll}, <span class="action-glyph">A</span> and <a href="/rules">Rule</a>.';
   const enriched = 'Only allies are permitted to pass through the barrier. Use <a class="content-link" data-uuid="Compendium.pf2e.Item.Test">Target</a>, <a class="inline-check" data-pf2-check="reflex">Save</a>, <a class="inline-roll" data-damage-roll="fire">Fire</a>, <a data-pf2-effect-area="cone">Cone</a>, <a class="inline-roll" data-roll="1d6">Roll</a>, <span class="action-glyph">A</span> and <a href="/rules">Rule</a>.';
   const spell = item(raw), summary = await spellContent(spell);
-  assert(/^s3:[a-f0-9]{16}$/.test(summary.hash) && summary.tokens.length === 7, 'summary identity and all protected tokens');
+  const hashBytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(['spell', spell.system.description.value])));
+  assert(summary.hash === 's4:' + Array.from(new Uint8Array(hashBytes), byte => byte.toString(16).padStart(2, '0')).join('') && summary.tokens.length === 7, 'exact content-only identity and all protected tokens');
   assert((await spellContent(item(raw + ' Heightened: +1 die.'))).hash !== summary.hash, 'description changes fingerprint');
   onDesignationChange();
   const bullets = ['Allies only: Pass barrier.', '> Use: {{0}}, {{1}}, {{2}}, {{3}}.', '> Then: {{4}}, {{5}} and {{6}}.'];
@@ -710,7 +743,7 @@ try {
   await until(() => plainRoot.querySelector('.psh-summary'));
   assert(calls === beforeSummary + 3, 'fresh untagged spell requests through render hook with messageData');
   const exported = await cache.exportData();
-  assert(exported.version === 3 && exported.entries.length === 2 && !JSON.stringify(exported).includes('<'), 'export contains summaries and token IDs only');
+  assert(exported.version === 4 && exported.entries.length === 2 && !JSON.stringify(exported).includes('<'), 'export contains summaries and token IDs only');
   await clearCache();
   assert(await cache.count() === 0, 'clear summaries');
   assert(await saveImport(exported) === 2 && await cache.count() === 2, 'summary import roundtrip');
@@ -772,18 +805,19 @@ try {
   await until(() => unchangedRoot.querySelector('.psh-summary'));
   const unchangedBulk = await processCompendium();
   assert(unchangedRoot.querySelector('.psh-summary li').textContent === output[0] && unchangedBulk.skipped === 2 && unchangedBulk.completed === 0 && calls === beforeEdit + 2, 'unchanged cast and normal bulk reuse cached summaries');
-  // Prompt variants coexist without reprocessing cached defaults.
+  // Prompt changes retain existing content until intentional regeneration.
   const style = 'Custom style\nUse fragments';
   const custom = await spellContent(plain.item, style);
-  assert(custom.hash !== markupEdit.hash, 'style changes summary identity');
+  assert(custom.hash === markupEdit.hash && custom.legacyHash !== markupEdit.legacyHash, 'style changes legacy identity only');
   assert((await spellContent(plain.item, ' ')).hash === markupEdit.hash, 'blank uses default identity');
   const beforeStyle = calls;
   settings.summaryPrompt = style;
   settings.summaryPromptOverride = 'legacy'; onSummaryPromptChange();
-  onRenderMessage(plain, unchangedRoot); await pause();
-  assert(calls === beforeStyle && !unchangedRoot.querySelector('.psh-summary') && await cache.get(custom.hash, custom.sections) === null, 'saving style and rendering history never requests');
+  onRenderMessage(plain, unchangedRoot); await until(() => marked(unchangedRoot));
+  assert(calls === beforeStyle && marked(unchangedRoot) === output[0] && (await cache.get(custom.hash, custom.sections))?.sections[0].bullets[0] === output[0], 'saving style keeps history summary without spending');
   documents.clear(); documents.set('plain', plain.item);
-  assert((await processCompendium()).completed === 1 && calls === beforeStyle + 1, 'legacy custom style sent in ordinary bulk before settings save');
+  assert((await processCompendium()).skipped === 1 && calls === beforeStyle, 'ordinary bulk keeps cached content after style change');
+  assert((await processCompendium({ force: true })).completed === 1 && calls === beforeStyle + 1, 'intentional regeneration uses custom style');
   settings.summaryPromptOverride = JSON.stringify(style); onSummaryPromptChange();
   assert((await processCompendium()).skipped === 1 && calls === beforeStyle + 1, 'explicit snapshot of same effective style reuses cache');
   output = ['Barrier: New target only; 2 rounds.'];
@@ -884,9 +918,11 @@ try {
   }
   attempts = 0;
   globalThis.fetch = async (_url, options) => { attempts++; return reply(structured(requestData(options).sections, ['Missing control.'])); };
-  const missing = msg('missing-twice', 'Only @Check[will]{Will}.');
+  // Independent retry scenario: different source from bad-output, regardless of spell name.
+  const missing = msg('missing-twice', 'Only targets failing @Check[will]{Will} are affected.');
   missing.item.name = 'Missing twice';
-  const missingRoot = makeCard('Only <a data-pf2-check="will">Will</a>.');
+  const missingRoot = makeCard('Only targets failing <a data-pf2-check="will">Will</a> are affected.');
+  assert((await spellContent(missing.item)).hash !== (await spellContent(wrong.item)).hash, 'independent validation scenarios have distinct content hashes');
   onCreateMessage(missing); onRenderMessage(missing, missingRoot);
   await until(() => warnings.some(w => w.includes('1 missing')));
   assert(attempts === 2 && !missingRoot.querySelector('.psh-summary'), 'invalid retry fails closed with placeholder count');
@@ -1002,9 +1038,9 @@ try {
   game.user.isGM = true;
   settings.reasoningEffort = 'medium'; registered.get('reasoningEffort').onChange();
   const otherEffort = await spellContent(manualMessage.item);
-  assert(otherEffort.hash !== manualContent.hash && await cache.get(otherEffort.hash, otherEffort.sections) === null && !marked(manualRoot), 'effort change clears display and isolates cache');
+  assert(otherEffort.hash === manualContent.hash && JSON.stringify(await cache.get(otherEffort.hash, otherEffort.sections)) === safeCache, 'effort change preserves cached content');
   onRenderMessage(manualMessage, manualRoot);
-  await pause();
+  await until(() => marked(manualRoot) === 'Allies only; pass barrier for 1 round.' && !manualRoot.querySelector('.psh-reprocess').disabled);
   answer = true;
   let staleButton = manualRoot.querySelector('.psh-reprocess');
   let releaseManual;
@@ -1016,14 +1052,14 @@ try {
   await processCompendium().then(() => { throw new Error('bulk overlapped manual request'); }, () => {});
   settings.model = 'synthetic/second'; registered.get('model').onChange();
   const otherModel = await spellContent(manualMessage.item);
-  assert(otherModel.hash !== otherEffort.hash, 'model isolates cache');
+  assert(otherModel.hash === otherEffort.hash && otherModel.legacyHash !== otherEffort.legacyHash, 'model changes legacy identity only');
   releaseManual(); manualGate = undefined;
   await until(isDesignatedGM);
   await until(() => {
     staleButton = manualRoot.querySelector('.psh-reprocess');
     return staleButton && !staleButton.disabled;
   });
-  assert(manualCalls === 4 && await cache.get(otherEffort.hash, otherEffort.sections) === null && !marked(manualRoot), 'model change during manual request prevents late write/display');
+  assert(manualCalls === 4 && JSON.stringify(await cache.get(otherEffort.hash, otherEffort.sections)) === safeCache && marked(manualRoot) === 'Allies only; pass barrier for 1 round.', 'model change during manual request preserves prior cached display and prevents late write');
   onRenderMessage(manualMessage, manualRoot);
   await pause();
   staleButton.click();
@@ -1062,8 +1098,8 @@ try {
   assert((await processCompendium()).skipped === 1 && manualCalls === 5, 'bulk reuses matching model/effort cache');
   settings.reasoningEffort = 'max'; registered.get('reasoningEffort').onChange();
   const bulkContent = await spellContent(manualMessage.item);
-  assert((await processCompendium()).completed === 1 && manualCalls === 6 && manualBodies[5].reasoning_effort === 'max' && (await cache.get(bulkContent.hash, bulkContent.sections))?.original, 'bulk miss isolated by saved effort');
-  assert((await processCompendium({ force: true })).completed === 1 && manualCalls === 7 && manualBodies[6].reasoning_effort === 'max', 'force run uses saved effort');
+  assert((await processCompendium()).skipped === 1 && manualCalls === 5 && (await cache.get(bulkContent.hash, bulkContent.sections))?.original, 'bulk keeps cached result after effort change');
+  assert((await processCompendium({ force: true })).completed === 1 && manualCalls === 6 && manualBodies[5].reasoning_effort === 'max', 'force run uses saved effort');
   settings.autoRequest = true;
   settings.retryOnce = true;
   const liveEffort = msg('effort-retry', 'Only the chosen creatures can enter the magical barrier during this encounter.');
@@ -1199,10 +1235,106 @@ try {
   const resetLiveGate = new Promise(resolve => { releaseReset = resolve; });
   globalThis.fetch = async () => { slowCalls++; await resetLiveGate; return reply({ original: true }); };
   onCreateMessage(resetLive); onRenderMessage(resetLive, resetLiveRoot);
+  await until(() => !action(resetLiveRoot).disabled);
+  assert(slowCalls === 3 && (await cache.get((await spellContent(resetLive.item)).hash, (await spellContent(resetLive.item)).sections))?.original, 'effort change keeps cached original on live recast');
+  await clearCache();
+  const uncached = msg('reset-uncached', slowText);
+  game.messages.set(uncached.id, uncached);
+  onCreateMessage(uncached); onRenderMessage(uncached, resetLiveRoot);
   await until(() => slowCalls === 4);
-  assert([slowRoot, sameRoot, resetLiveRoot].every(root => action(root).disabled && action(root).textContent === 'Summarizing spell…'), 'existing matching cards show summarizing after effort change');
+  assert([slowRoot, sameRoot, resetLiveRoot].every(root => action(root).disabled && action(root).textContent === 'Summarizing spell…'), 'existing matching cards show summarizing after explicit cache clear');
   releaseReset();
   await until(() => !action(resetLiveRoot).disabled && !action(sameRoot).disabled);
+  // Shared reads and spending use only verified public SRD descriptions, never local AI settings.
+  const serviceUrl = 'https://clarity-runtime.invalid';
+  Object.assign(settings, { backend: 'shared', serviceUrl, autoRequest: true });
+  saveToken(serviceUrl, 'synthetic-use-token-for-runtime-tests');
+  const publicText = 'Only allies bearing a silver insignia may pass through the otherwise impassable gate.';
+  const publicItem = item(publicText);
+  publicItem.uuid = 'Compendium.pf2e.spells-srd.Item.PublicSpell';
+  publicItem.name = 'Public spell';
+  const publicContent = await fingerprint(publicItem);
+  const publicSummary = { sections: [{ id: 0, bullets: ['Silver insignia allies only.'] }] };
+  documents.clear(); documents.set('PublicSpell', publicItem);
+  const network = [], submissions = [];
+  let sharedSummary = null, lookupStatus = 404;
+  const job = body => ({ id: body.id, kind: body.kind, force: body.force, state: 'completed', total: 1, pending: 0, skipped: 0, failed: 0, completed: 1, uncertain: 0, inputTokens: 0, outputTokens: 0, usageKnown: false, cost: 0, elapsedMs: 0, reason: '', failures: [] });
+  globalThis.fetch = async (url, options = {}) => {
+    const endpoint = new URL(url);
+    network.push(endpoint.href);
+    assert(endpoint.origin === serviceUrl, 'shared never falls back to browser provider');
+    if (endpoint.pathname === `/v1/cache/${publicContent.hash}` || decodeURIComponent(endpoint.pathname) === `/v1/cache/${publicContent.hash}`) {
+      return sharedSummary ? Response.json({ hash: publicContent.hash, summary: sharedSummary }) : Response.json({ error: 'synthetic lookup failure' }, { status: lookupStatus });
+    }
+    if (endpoint.pathname === '/v1/jobs' && options.method === 'POST') {
+      const body = JSON.parse(options.body);
+      assert(body.items.length === 1 && body.items[0].hash === publicContent.hash && body.items[0].name === publicItem.name, 'only verified public pack item submitted');
+      assert(!/private synthetic note|<p>|test-world|test-gm/.test(JSON.stringify(body)), 'shared transport omits private fields and raw HTML');
+      submissions.push(body); sharedSummary = publicSummary;
+      return Response.json(job(body));
+    }
+    if (endpoint.pathname === `/v1/jobs/${submissions.at(-1)?.id}`) return Response.json(job(submissions.at(-1)));
+    throw new Error(`Unexpected synthetic shared endpoint ${endpoint.pathname}`);
+  };
+  const settingsRead = game.settings.get;
+  const forbidden = [];
+  game.settings.get = (namespace, name) => {
+    if (['providerUrl', 'model', 'reasoningEffort', 'summaryPrompt', 'summaryPromptOverride', 'requestTimeout', 'retryOnce', 'concurrency', 'debugLogging'].includes(name)) {
+      forbidden.push(name); throw new Error(`Shared path read browser AI setting ${name}`);
+    }
+    return settingsRead(namespace, name);
+  };
+  const addShared = (id, spell, extras = {}, live = true) => {
+    const message = msg(id, '', { item: spell, ...extras });
+    game.messages.set(id, message);
+    const root = makeCard(''); root.querySelector('p:last-child').outerHTML = spell.system.description.value;
+    if (live) onCreateMessage(message);
+    onRenderMessage(message, root);
+    return { message, root };
+  };
+  try {
+    refreshSharing(); await until(isDesignatedGM);
+    const history = addShared('shared-history', publicItem, {}, false);
+    await until(() => action(history.root) && !action(history.root).disabled);
+    assert(network.length === 1 && !submissions.length && !marked(history.root), 'shared history miss performs cache lookup only');
+    const modified = item(publicText + ' One secret change.'); modified._stats = { compendiumSource: publicItem.uuid };
+    const homebrew = item('Only creatures designated as homebrew creatures are permitted to enter the chamber.');
+    const localContent = await fingerprint(homebrew);
+    await cache.put(localContent.hash, localContent.sections, { sections: [{ id: 0, bullets: ['Homebrew creatures only.'] }] });
+    const beforePrivate = network.length;
+    const negative = [addShared('homebrew', homebrew), addShared('modified-srd', modified), addShared('private-srd', publicItem, { whisper: ['test-gm'] }), addShared('blind-srd', publicItem, { blind: true })];
+    await until(() => marked(negative[0].root)); await pause();
+    assert(network.length === beforePrivate && !submissions.length && negative.every(({ root }) => !action(root)), 'homebrew and private or changed SRD use only local saved data or original, no central lookup or paid controls');
+    const srd = game.packs.get('pf2e.spells-srd'), readDocument = srd.getDocument;
+    let releasePack, verifying = false;
+    const packGate = new Promise(resolve => { releasePack = resolve; });
+    srd.getDocument = async id => { verifying = true; await packGate; return readDocument(id); };
+    const revoked = addShared('shared-revoked', publicItem);
+    await until(() => verifying);
+    revoked.message.whisper = ['test-gm']; releasePack();
+    await pause(); srd.getDocument = readDocument;
+    assert(network.length === beforePrivate && !action(revoked.root), 'privacy revoked during pack verification prevents even remote cache lookup');
+    settings.autoRequest = false;
+    const optedOut = addShared('shared-opt-out', publicItem);
+    await until(() => action(optedOut.root) && !action(optedOut.root).disabled);
+    assert(!submissions.length && !marked(optedOut.root), 'shared live opt-out never submits on cache miss');
+    settings.autoRequest = true; lookupStatus = 403;
+    const deniedLookup = addShared('shared-denied-lookup', publicItem);
+    await until(() => action(deniedLookup.root) && !action(deniedLookup.root).disabled);
+    assert(!submissions.length && !marked(deniedLookup.root), 'shared lookup error is not a paid cache miss');
+    lookupStatus = 404;
+    const live = addShared('shared-live', publicItem);
+    await until(() => marked(live.root));
+    assert(submissions.length === 1 && submissions[0].kind === 'live' && submissions[0].force === false && marked(live.root) === publicSummary.sections[0].bullets[0], 'eligible live miss submits remote job');
+    onRenderMessage(history.message, history.root); await until(() => marked(history.root) && !action(history.root).disabled);
+    assert(submissions.length === 1, 'shared history hit never pays');
+    answer = true; action(history.root).click();
+    await until(() => submissions.length === 2 && !action(history.root).disabled);
+    assert(submissions[1].force === true, 'confirmed reprocess submits force job');
+    assert(!forbidden.length, 'shared renders and generation never consult local AI settings');
+  } finally {
+    game.settings.get = settingsRead; saveToken(serviceUrl, '', true);
+  }
   delete game.messages;
   document.getElementById('result').textContent = 'PASS';
 } catch (error) {

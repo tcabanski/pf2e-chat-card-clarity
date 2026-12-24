@@ -129,18 +129,30 @@ function httpError(response, reasoningEffort) {
 
 // Only semantic display labels cross the provider boundary; raw matching and
 // cache IDs remain internal. Brackets/braces are reserved in model output.
-function transport(content) {
+export function transport(content) {
   const slug = value => String(value ?? '').replace(/\b[a-zA-Z0-9]{16}\b/g, '').toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 64);
-  const context = content.context.map((entry, i) => {
+  if (!Array.isArray(content?.context) || !Array.isArray(content.sections) || !content.sections.length) throw new ProviderError('structure');
+  const context = Array.from(content.context, (entry, i) => {
+    if (!entry || entry.id !== `{{${i}}}` || typeof entry.type !== 'string'
+      || [entry.value, entry.label].some(value => value !== undefined && typeof value !== 'string')) throw new ProviderError('structure');
     const source = content.tokens?.[i];
     const isCondition = /(?:^|\.)condition(?:s|items)(?:-srd)?\./i.test(source?.type === 'UUID' ? source.value : source?.node?.getAttribute('data-uuid') ?? '');
     const type = isCondition ? 'CONDITION' : /^(?:UUID|a)$/i.test(entry.type) ? 'LINK' : slug(entry.type) || 'CONTROL';
     const label = slug(entry.label) || (['UUID', 'Check', 'Damage', 'Template', 'Roll', 'Action glyph'].includes(entry.type) ? slug(entry.value) : '') || type;
-    return { ...entry, id: `[${type}_${i}_${label}]` };
+    return { id: `[${type}_${i}_${label}]`, type: entry.type,
+      ...(Object.hasOwn(entry, 'value') ? { value: entry.value } : {}), ...(Object.hasOwn(entry, 'label') ? { label: entry.label } : {}) };
   });
   const map = new Map(context.map((entry, i) => [entry.id, `{{${i}}}`]));
-  const encode = text => text.replace(/\{\{(\d+)\}\}/g, (_, i) => context[Number(i)].id);
-  const sections = content.sections.map(section => ({ ...section, text: encode(section.text) }));
+  const encode = text => text.replace(/\{\{(\d+)\}\}/g, (_, i) => {
+    if (!context[Number(i)]) throw new ProviderError('structure');
+    return context[Number(i)].id;
+  });
+  const sections = Array.from(content.sections, (section, i) => {
+    const { id, kind, title, text, group } = section ?? {};
+    if (id !== i || typeof kind !== 'string' || typeof title !== 'string' || typeof text !== 'string'
+      || (group !== undefined && (!Number.isInteger(group) || group < 0))) throw new ProviderError('structure');
+    return { id, kind, title, text: encode(text), ...(group === undefined ? {} : { group }) };
+  });
   return { sections, context, map };
 }
 
@@ -195,6 +207,10 @@ export async function requestSummary(content, config, signal, attempt = 1, corre
     }
     const payload = parseJSON(await readBody(response));
     requestSignal.throwIfAborted();
+    const inputTokens = payload?.usage?.prompt_tokens, outputTokens = payload?.usage?.completion_tokens;
+    if ([inputTokens, outputTokens].every(n => Number.isSafeInteger(n) && n >= 0)) {
+      config.onUsage?.({ inputTokens, outputTokens });
+    }
     const choice = Array.isArray(payload?.choices) ? payload.choices[0] : null;
     if (choice?.finish_reason != null && choice.finish_reason !== 'stop') throw new ProviderError('incomplete');
     if (!choice) throw new ProviderError('structure');

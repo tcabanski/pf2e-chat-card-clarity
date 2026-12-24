@@ -69,7 +69,7 @@ test('cache is lazy, persistent, minimal, source-bound and merges imports atomic
   await assert.rejects(lazy.put(hash(1), sections, swapped));
   await assert.rejects(lazy.put(hash(1), undefined, value));
   assert.deepEqual(await lazy.get(hash(1), sections), value);
-  const exported = { version: 3, entries: [{ hash: hash(1), summary: value }] };
+  const exported = { version: 4, entries: [{ hash: hash(1), summary: value }] };
   assert.deepEqual(await lazy.exportData(), exported);
   for (const version of [1, 2]) await assert.rejects(lazy.importData({ ...exported, version }));
   for (const invalid of [
@@ -90,6 +90,55 @@ test('cache is lazy, persistent, minimal, source-bound and merges imports atomic
   assert.equal(await lazy.count(), 0);
   assert.equal(await lazy.importData(exported), 1);
   assert.deepEqual(await lazy.get(hash(1), sections), value);
+});
+
+test('v3 migration validates matching source, preserves unmatched backups, and prefers v4', async t => {
+  const original = globalThis.indexedDB;
+  globalThis.indexedDB = memoryIDB();
+  t.after(() => { if (original === undefined) delete globalThis.indexedDB; else globalThis.indexedDB = original; });
+  const cache = new SpellCache();
+  const modern = n => `s4:${n.toString(16).padStart(64, '0')}`;
+  const entries = [{ hash: hash(1), summary: value }, { hash: hash(2), summary: swapped }, { hash: hash(3), summary: value }];
+  assert.equal(await cache.importData({ version: 3, entries }), 3);
+  assert.equal(await cache.get(modern(2), sections, hash(2)), null);
+  assert.equal(await cache.get(modern(1), sections, hash(99)), null);
+  assert.equal(await cache.get(modern(1), sections, modern(2)), null);
+  assert.deepEqual(await cache.get(modern(1), sections, hash(1)), value);
+  assert.deepEqual(await cache.get(modern(1), sections), value);
+  assert.equal(await cache.get(hash(1), sections), null);
+  await cache.put(modern(4), sections, { original: true });
+  assert.deepEqual(await cache.get(modern(4), sections, hash(3)), { original: true });
+  const backup = await cache.exportData();
+  assert.equal(backup.version, 4);
+  assert.deepEqual(new Set(backup.entries.map(entry => entry.hash)), new Set([modern(1), modern(4), hash(2), hash(3)]));
+  await cache.clear();
+  assert.equal(await cache.importData(backup), 4);
+  assert.equal(await cache.importData(backup), 0);
+  assert.deepEqual(await cache.get(modern(3), sections, hash(3)), value);
+  assert.equal(await cache.get(modern(2), sections, hash(2)), null);
+  for (const invalid of [
+    { version: 3, entries: [{ hash: modern(9), summary: value }] },
+    { version: 4, entries: [{ hash: modern(9), summary: value }, { hash: modern(9), summary: value }] },
+    { version: 4, entries: [{ hash: 's4:' + 'A'.repeat(64), summary: value }] },
+    { version: 4, entries: [{ hash: modern(9), summary: value, extra: 1 }] },
+  ]) await assert.rejects(cache.importData(invalid));
+  assert.equal(await cache.count(), 4);
+});
+
+test('provider usage is reported only for valid token counts, including unsuccessful model replies', async t => {
+  let usage, finish = 'stop';
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ usage, choices: [{ message: { content: JSON.stringify(wire) }, finish_reason: finish }] }));
+  const settings = { ...config, onUsage: counts => calls.push(counts) };
+  for (usage of [undefined, {}, { prompt_tokens: 2 }, { prompt_tokens: -1, completion_tokens: 1 }, { prompt_tokens: 2, completion_tokens: '3' }]) {
+    assert.deepEqual(await requestSummary(content, settings), value);
+  }
+  assert.deepEqual(calls, []);
+  usage = { prompt_tokens: 0, completion_tokens: 8, total_tokens: 8 };
+  assert.deepEqual(await requestSummary(content, settings), value);
+  finish = 'length';
+  await assert.rejects(requestSummary(content, settings), error => error.category === 'incomplete');
+  assert.deepEqual(calls, [{ inputTokens: 0, outputTokens: 8 }, { inputTokens: 0, outputTokens: 8 }]);
 });
 
 test('provider config accepts only safe endpoints and does not expose invalid values', () => {

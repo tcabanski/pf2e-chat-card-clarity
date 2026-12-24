@@ -3,12 +3,25 @@
   min-width: 0;
   max-width: calc(100vw - 8px);
   max-height: calc(100vh - 8px);
+  box-sizing: border-box;
 }
 
 .psh-cache-menu .window-content,
 .psh-cache-dialog .window-content {
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  color: CanvasText;
+  background-color: Canvas;
+}
+
+@media (max-width: 520px) {
+  .application.psh-cache-menu,
+  .application.psh-cache-dialog {
+    left: 4px !important;
+    top: clamp(4px, 2vh, 12px) !important;
+    max-height: calc(100dvh - 16px);
+  }
 }
 
 .psh-cache-content {
@@ -52,7 +65,7 @@
 }
 
 .psh-cache-content button,
-.psh-cache-dialog button[data-action] {
+.psh-cache-dialog .window-content button {
   flex: 1 1 9rem;
   height: auto;
   min-height: 44px;
@@ -61,6 +74,34 @@
   white-space: normal;
   padding-block: 4px;
 }
+
+.psh-cache-content :is(button, input, select):not(:disabled),
+.psh-cache-dialog .window-content button:not(:disabled) {
+  color: CanvasText;
+  background-color: Canvas;
+  border: 1px solid currentColor;
+  text-shadow: none;
+}
+
+.psh-cache-content :is(input, select, summary),
+.psh-cache-dialog :is(input, select) {
+  min-height: 44px;
+}
+
+.psh-cache-content progress {
+  display: block;
+  width: 100%;
+  height: 1rem;
+  accent-color: #237a43;
+}
+
+.psh-cache-content .hint,
+.psh-cache-dialog .hint,
+.psh-setting .hint {
+  color: inherit;
+}
+
+.psh-cache-content [data-value="provider-status"]:empty { display: none; }
 
 .psh-cache-content .psh-counts {
   display: grid;
@@ -262,6 +303,52 @@
     font-size: 16px;
   }
   .psh-setting input[type="checkbox"] { min-width: 44px; }
+}
+
+/* Scope headings and server fields use the existing Foundry theme. */
+.psh-setting[data-psh-service], .psh-remote-config {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+}
+.psh-setting[data-psh-service] > :is(label, .form-fields, .hint) { width: 100%; flex: 0 1 auto; }
+.psh-remote-config:not([open]) > :not(summary) { display: none; }
+.psh-remote-config fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.psh-remote-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.psh-setting .psh-check { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.psh-setting .psh-check input { flex: 0 0 auto; }
+.psh-remote-config :is(input:not([type=checkbox]), select, textarea),
+.psh-cache-content select { width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }
+.psh-remote-config textarea { resize: vertical; min-height: 6em; }
+.psh-remote-config .psh-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.psh-remote-config button { flex: 1 1 10rem; }
+.psh-remote-config :is(button, summary), .psh-setting[data-psh-service] button,
+.psh-cache-content :is(select, summary) {
+  min-height: 44px;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.psh-remote-config summary, .psh-cache-content summary { cursor: pointer; align-content: center; }
+.psh-remote-config summary:focus-visible, .psh-cache-content :is(select, summary):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.psh-cache-content [hidden], .psh-setting[hidden], [data-psh-scope][hidden] { display: none !important; }
+.psh-setting[data-psh-inactive], [data-psh-scope][data-psh-inactive] { display: none !important; }
+.psh-cache-content [data-failures] { max-height: 12rem; overflow-y: auto; padding-inline-start: 1.5rem; }
+[data-psh-scope] { margin-block: 12px 4px; }
+@media (max-width: 700px), (any-pointer: coarse) {
+  .psh-remote-config :is(input, select, textarea), .psh-cache-content select { font-size: 16px; min-height: 44px; }
 }
 
 /* Keep the native PF2e chat typography and controls. */

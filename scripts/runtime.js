@@ -2,6 +2,7 @@ import { clearSummary, clearSummaries, showSummary, validateSummary, DEFAULT_SUM
 import { createSharing } from './sharing.js';
 import { spellContent } from './content.js';
 import { SpellCache } from './storage.js';
+import { shared, remoteGet, remoteGenerate } from './remote.js';
 import { requestSummary, validateProviderConfig, validateProviderUrl, validateProviderKey, ProviderAuthError, ProviderError, safeReason, timeoutSeconds, REASONING_EFFORTS } from './provider.js';
 
 export const ID = 'pf2e-chat-card-clarity';
@@ -28,6 +29,7 @@ export function summaryPrompt(defaultPrompt = DEFAULT_SUMMARY_PROMPT) {
 let activeStyle;
 const summaryStyle = () => (activeStyle = summaryPrompt().trim());
 export function onSummaryPromptChange() {
+  if (!game.user?.isGM || shared()) return;
   const previous = activeStyle;
   if (summaryStyle() !== previous) onDesignationChange();
 }
@@ -40,11 +42,7 @@ export function isDesignatedGM() {
   return Boolean(game.user?.isGM && setting('processHere') === true && processingGM()?.id === game.user.id);
 }
 function eligible() {
-  try {
-    if (!game.user?.isGM || setting('processHere') !== true) return false;
-    validateProviderConfig(providerConfig());
-    return true;
-  } catch { return false; }
+  return Boolean(game.user?.isGM && setting('processHere') === true);
 }
 export function refreshSharing() {
   onDesignationChange();
@@ -101,25 +99,38 @@ export function onDesignationChange() {
 }
 const model = () => String(setting('model') ?? '').trim();
 const effort = () => String(setting('reasoningEffort') ?? '').trim();
-const contentConfig = () => ({ summaryPrompt: summaryStyle(), model: model(), reasoningEffort: effort(), user: game.user?.id, world: game.world?.id });
+const contentConfig = () => ({ user: game.user?.id, world: game.world?.id, ...(shared()
+  ? { remote: true, serviceUrl: setting('serviceUrl') }
+  : { summaryPrompt: summaryStyle(), model: model(), reasoningEffort: effort() }) });
 const contentFor = (item, config = contentConfig()) => spellContent(item, config.summaryPrompt, config.model, config.reasoningEffort);
 function debugEnabled() { return isDesignatedGM() && setting('debugLogging') === true; }
 function requestConfig(config) {
   const user = game.user?.id, world = game.world?.id, enabled = debugEnabled();
   return { ...config, get debugLogging() { return enabled && debugEnabled() && game.user?.id === user && game.world?.id === world; } };
 }
-function providerConfig() {
+export function localConfig() {
+  requireProviderGM();
+  if (shared()) throw new ProviderError('config');
   const url = setting('providerUrl');
   return { ...contentConfig(), url, key: savedKey(url), requestTimeout: setting('requestTimeout') };
 }
-const sameConfig = (a, b) => ['url', 'key', 'model', 'reasoningEffort', 'summaryPrompt', 'user', 'world'].every(key => a[key] === b[key]);
+export function canGenerate() {
+  if (!game.user?.isGM) return false;
+  try {
+    if (!shared()) validateProviderConfig(localConfig());
+    return true;
+  } catch { return false; }
+}
+const generationConfig = () => shared() ? contentConfig() : localConfig();
+const sameConfig = (a, b) => ['remote', 'serviceUrl', 'url', 'key', 'model', 'reasoningEffort', 'summaryPrompt', 'user', 'world'].every(key => a[key] === b[key]);
+const localGet = content => cache.get(content.hash, content.sections, content.legacyHash);
 function safeLabel(value, key, fallback, pattern) {
   let text = String(value ?? '').replace(/<[^>]*>|\b[\w+.-]+:\/\/\S+|\bwww\.\S+|\S+@\S+/gi, ' ');
   if (key) text = text.replaceAll(key, ' ');
   return text.replace(pattern, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || fallback;
 }
 function outcome(item, config, cacheStatus, status) {
-  if (!debugEnabled() || (config && (config.user !== game.user?.id || config.world !== game.world?.id))) return;
+  if (!game.user?.isGM || config?.remote || shared() || !debugEnabled() || (config && (config.user !== game.user?.id || config.world !== game.world?.id))) return;
   // No raw provider errors, URLs, credentials or description text in this channel.
   let key = config?.key;
   if (key === undefined) { try { key = savedKey(setting('providerUrl')); } catch { /* No readable key. */ } }
@@ -133,7 +144,7 @@ function outcome(item, config, cacheStatus, status) {
 const failureStatus = error => error instanceof ProviderError
   ? (['cancelled', 'changed'].includes(error.category) ? 'stale' : `${['cache', 'render'].includes(error.category) ? error.category : `provider-${error.category}`}-failure`)
   : 'cache-failure';
-function concurrency() { return Math.min(4, Math.max(1, Math.trunc(Number(setting('concurrency'))) || 1)); }
+function concurrency() { return !game.user?.isGM ? 1 : shared() ? 2 : Math.min(4, Math.max(1, Math.trunc(Number(setting('concurrency'))) || 1)); }
 
 // One queue for live and bulk work. A hash has at most one outstanding request.
 export class RequestQueue {
@@ -171,10 +182,19 @@ let forceRun;
 let maintenance = false;
 let manual = false;
 let confirming = false;
+let localBatch = false, batchRevision = 0;
+export function beginLocalBatch() {
+  if (!isDesignatedGM() || shared() || localBatch || bulk || queue.busy || maintenance || manual) return false;
+  localBatch = true;
+  batchRevision++;
+  refreshActions();
+  return true;
+}
+export function endLocalBatch() { localBatch = false; refreshActions(); }
 function requireGM() { if (!isDesignatedGM()) throw new Error('Only the elected processing GM can manage summaries.'); }
 async function maintain(task) {
   requireGM();
-  if (bulk || queue.busy || maintenance || manual) throw new Error('Wait for active requests or cancel processing, then try again.');
+  if (localBatch || bulk || queue.busy || maintenance || manual) throw new Error('Wait for active requests or cancel processing, then try again.');
   maintenance = true;
   refreshActions();
   try { return await task(); } finally { maintenance = false; refreshActions(); }
@@ -192,10 +212,11 @@ function backoff(ms, signal) {
   });
 }
 
-function obtain(content, config, { force = false, signal, liveCheck, contentCheck } = {}) {
+function obtain(content, config, { force = false, signal, liveCheck, contentCheck, remoteName } = {}) {
   const sessionSignal = session.signal;
   signal = signal ? AbortSignal.any([signal, sessionSignal]) : sessionSignal;
   const active = () => { if (signal.aborted) throw new ProviderError('cancelled'); };
+  if (localBatch) throw new ProviderError('cancelled');
   return queue.run(content.hash, async () => {
     active();
     requireGM();
@@ -205,12 +226,30 @@ function obtain(content, config, { force = false, signal, liveCheck, contentChec
       active();
       requireGM();
       let current;
-      try { current = providerConfig(); } catch { throw new ProviderError('config'); }
-      if (!sameConfig(current, config)) throw new ProviderError(liveCheck ? 'cancelled' : 'changed');
-      return requestConfig({ ...current, requestTimeout: config.requestTimeout });
+      try { current = generationConfig(); } catch { throw new ProviderError('config'); }
+      if (!sameConfig(current, config) || !canGenerate()) throw new ProviderError(liveCheck ? 'cancelled' : 'changed');
+      return config.remote ? current : requestConfig({ ...current, requestTimeout: config.requestTimeout });
     };
+    if (config.remote) {
+      await check();
+      if (!remoteName) throw new ProviderError('cancelled');
+      if (!force) {
+        const hit = await remoteGet(content, signal);
+        await check();
+        if (hit !== null) return hit;
+      }
+      try {
+        const summary = await remoteGenerate(content, { force, signal, name: remoteName });
+        await check();
+        failedHashes.delete(content.hash);
+        return summary;
+      } catch (error) {
+        if (!signal.aborted && isDesignatedGM() && providerFailed(error)) failedHashes.add(content.hash);
+        throw error;
+      }
+    }
     if (!force) {
-      const hit = await cache.get(content.hash, content.sections).catch(() => { throw new ProviderError('cache'); });
+      const hit = await localGet(content).catch(() => { throw new ProviderError('cache'); });
       if (hit !== null) { await check(); return hit; }
     }
     let summary;
@@ -218,7 +257,7 @@ function obtain(content, config, { force = false, signal, liveCheck, contentChec
       try {
         summary = await requestSummary(content, await check(), signal);
       } catch (error) {
-        if (!liveCheck || setting('retryOnce') === false || signal.aborted || !(error instanceof ProviderError) || !error.retryable || error.retryAfter > 2000) throw error;
+        if (!liveCheck || signal.aborted || !isDesignatedGM() || setting('retryOnce') === false || !(error instanceof ProviderError) || !error.retryable || error.retryAfter > 2000) throw error;
         await backoff(Math.max(250, error.retryAfter), signal);
         const current = await check();
         if (setting('retryOnce') === false) throw error;
@@ -239,9 +278,9 @@ function obtain(content, config, { force = false, signal, liveCheck, contentChec
 
 export async function processCompendium({ force = false, signal, onProgress = () => {} } = {}) {
   requireGM();
-  if (bulk || maintenance || manual || (force && queue.busy)) throw new Error('Another cache operation is in progress.');
+  if (localBatch || bulk || maintenance || manual || (force && queue.busy)) throw new Error('Another cache operation is in progress.');
   let config;
-  try { config = providerConfig(); validateProviderConfig(config); } catch { throw new ProviderError('config'); }
+  try { config = localConfig(); validateProviderConfig(config); } catch { throw new ProviderError('config'); }
   const stop = new AbortController();
   signal = AbortSignal.any([session.signal, stop.signal, ...(signal ? [signal] : [])]);
   bulk = true;
@@ -276,10 +315,10 @@ export async function processCompendium({ force = false, signal, onProgress = ()
           if (content && !seen.has(content.hash)) {
             seen.add(content.hash);
             stage = 'cache-failure';
-            const cached = await cache.get(content.hash, content.sections);
+            const cached = await localGet(content);
             signal.throwIfAborted();
             requireGM();
-            if (!sameConfig(providerConfig(), config)) throw new ProviderError('changed');
+            if (!sameConfig(localConfig(), config)) throw new ProviderError('changed');
             if (cached === null || (force && !forceRun.completed.has(content.hash))) {
               const summary = await obtain(content, config, { force, signal, contentCheck: async () =>
                 (await contentFor(await pack.getDocument(entry._id), config))?.hash === content.hash });
@@ -328,7 +367,7 @@ const failedHashes = new Set();
 function blockedAction(hash) {
   if (hash && manual?.hash === hash && manual.signal === session.signal) return ['Reprocessing spell…', 'This spell is already being reprocessed. Please wait.'];
   if (hash && queue.has(hash)) return ['Summarizing spell…', 'This spell is already being summarized. Please wait.'];
-  if (bulk) return ['Waiting for compendium processing…', 'Please wait for compendium processing to finish.'];
+  if (localBatch || bulk) return ['Waiting for compendium processing…', 'Please wait for compendium processing to finish.'];
   if (maintenance) return ['Waiting for saved summaries to update…', 'Please wait for the saved summaries to finish updating.'];
   if (manual || queue.busy) return ['Waiting for another spell…', 'Please wait for the other spell to finish.'];
   if (confirming) return ['Waiting for confirmation…', 'Please finish the open confirmation first.'];
@@ -347,7 +386,7 @@ function refreshActions(reset = false) {
   for (const ref of actions) {
     const state = ref.deref();
     if (!state?.button.parentElement) { actions.delete(ref); continue; }
-    if (!isDesignatedGM()) { state.button.remove(); actions.delete(ref); continue; }
+    if (!isDesignatedGM() || !canGenerate()) { state.button.remove(); actions.delete(ref); continue; }
     if (reset) {
       state.hash = undefined;
       state.pending = false;
@@ -451,6 +490,26 @@ export function refreshVisibility() {
   refreshCards();
 }
 const sourceOf = message => message?.item?.system?.description?.value;
+const packId = 'pf2e.spells-srd';
+function packSource(item) {
+  return [item?.uuid, item?._stats?.compendiumSource, item?.flags?.core?.sourceId]
+    .map(uuid => typeof uuid === 'string' && /^Compendium\.pf2e\.spells-srd\.(?:Item\.)?([\w-]+)$/.exec(uuid)?.[1])
+    .find(Boolean) || (item?.pack === packId && /^[\w-]+$/.test(item.id ?? '') ? item.id : null);
+}
+// A claimed source UUID alone is not proof: actor spells can be edited or private.
+async function publicPackSpell(currentMessage, valid, section) {
+  const message = currentMessage(), source = sourceOf(message), id = packSource(message?.item);
+  const allowed = () => valid() && publicSpell(currentMessage()) && sourceOf(currentMessage()) === source
+    && packSource(currentMessage()?.item) === id && (!section || (paintable(section) && !section.closest(SECRET) && !section.querySelector(SECRET)));
+  if (!id || typeof source !== 'string' || !allowed()) return null;
+  const template = document.createElement('template');
+  template.innerHTML = source;
+  if (template.content.querySelector(SECRET)) return null;
+  try {
+    const item = await game.packs.get(packId)?.getDocument(id);
+    return allowed() && item?.type === 'spell' && item.system?.description?.value === source ? { name: item.name || 'Spell' } : null;
+  } catch { return null; }
+}
 async function sharedContent(id, permitted) {
   const message = game.messages?.get(id);
   if (message?.id !== id || !permitted(message)) return null;
@@ -474,8 +533,14 @@ async function lookup(id) {
     if (!shared || signal.aborted || !shared.valid()) return null;
     const content = await contentFor(game.messages.get(id).item);
     if (!content || signal.aborted || !shared.valid()) return null;
-    const summary = await cache.get(content.hash, content.sections);
-    if (!summary || signal.aborted || !shared.valid() || (await contentFor(game.messages.get(id)?.item))?.hash !== content.hash
+    const backend = contentConfig();
+    const valid = () => !signal.aborted && shared.valid() && sameConfig(backend, contentConfig());
+    const current = () => game.messages.get(id);
+    const remote = backend.remote && await publicPackSpell(current, valid);
+    if (!valid()) return null;
+    const summary = remote ? await remoteGet(content, signal) : await localGet(content);
+    if (remote && !await publicPackSpell(current, valid)) return null;
+    if (!summary || !valid() || (await contentFor(game.messages.get(id)?.item))?.hash !== content.hash
       || signal.aborted || !shared.valid()) return null;
     return { sourceHash: shared.content.hash, summary };
   } catch { return null; }
@@ -557,6 +622,7 @@ function reprocessButton(message, root, section) {
   button.setAttribute('aria-live', 'polite');
   button.setAttribute('aria-atomic', 'true');
   const state = { button, section, id: message.id, pending: true };
+  button.hidden = shared();
   buttons.set(section, state);
   actions.add(new WeakRef(state));
   updateAction(state);
@@ -570,11 +636,12 @@ function reprocessButton(message, root, section) {
     const user = game.user?.id, world = game.world?.id, id = message.id;
     const currentMessage = () => game.messages ? game.messages.get(id) : message;
     const itemIdentity = currentMessage()?.item?.uuid ?? currentMessage()?.item?.id;
-    const valid = () => !signal.aborted && game.user?.id === user && game.world?.id === world
+    const source = sourceOf(currentMessage());
+    const valid = () => !signal.aborted && game.user?.id === user && game.world?.id === world && sourceOf(currentMessage()) === source
       && visibleSpell(currentMessage()) && currentMessage()?.id === id && (currentMessage()?.item?.uuid ?? currentMessage()?.item?.id) === itemIdentity
       && (!root.dataset.messageId || root.dataset.messageId === id) && root.querySelector(CARD) === section
       && buttons.get(section)?.button === button && button.isConnected && connectedCard(section);
-    if (!valid()) return;
+    if (!valid() || !canGenerate() || button.hidden) return;
     const blocked = blockedAction(state.hash);
     if (blocked) {
       globalThis.ui?.notifications?.warn(`PF2e Chat Card Clarity — ${blocked[1]}`);
@@ -590,11 +657,14 @@ function reprocessButton(message, root, section) {
       if (isDesignatedGM() && game.user?.id === user && game.world?.id === world) globalThis.ui?.notifications?.[warning ? 'warn' : 'info']?.(`PF2e Chat Card Clarity — ${text}`);
     };
     const check = async () => {
-      if (!valid() || !sameConfig(providerConfig(), config) || (await contentFor(currentMessage()?.item))?.hash !== content?.hash
-        || !valid() || !sameConfig(providerConfig(), config)) throw new ProviderError('cancelled');
+      if (!valid() || !canGenerate() || !sameConfig(generationConfig(), config) || (await contentFor(currentMessage()?.item))?.hash !== content?.hash
+        || !valid() || !sameConfig(generationConfig(), config)) throw new ProviderError('cancelled');
+      const remote = config.remote ? await publicPackSpell(currentMessage, valid, section) : null;
+      if (!valid() || !sameConfig(generationConfig(), config) || (config.remote && !remote)) throw new ProviderError('cancelled');
+      return remote;
     };
     try {
-      config = providerConfig();
+      config = generationConfig();
       stage = 'render-failure';
       content = await contentFor(currentMessage()?.item, config);
       if (!content) throw new ProviderError('render');
@@ -608,7 +678,7 @@ function reprocessButton(message, root, section) {
         yes: { label: 'Reprocess spell', default: false }, no: { label: 'Cancel', default: true }
       })) return;
       await check();
-      if (bulk || maintenance || queue.busy || manual) {
+      if (localBatch || bulk || maintenance || queue.busy || manual) {
         feedback(blockedAction(content.hash)[1], true);
         return;
       }
@@ -622,9 +692,11 @@ function reprocessButton(message, root, section) {
       if (live) { live.attempted = true; live.request = undefined; }
       previous = painted.get(section);
       showingOriginal = section.querySelector('.psh-summary-toggle')?.textContent === 'Show summary';
-      await check();
+      const remote = await check();
       stage = 'provider-failure';
-      const summary = await requestSummary(content, requestConfig(config), signal);
+      const summary = config.remote
+        ? await remoteGenerate(content, { force: true, signal, name: remote.name })
+        : await requestSummary(content, requestConfig(config), signal);
       await check();
       failedHashes.delete(content.hash);
       stage = 'render-failure';
@@ -632,7 +704,7 @@ function reprocessButton(message, root, section) {
       const status = paint(section, content, summary);
       await check();
       stage = 'cache-failure';
-      await cache.put(content.hash, content.sections, summary);
+      if (!config.remote) await cache.put(content.hash, content.sections, summary);
       await check();
       void publish(id, content, summary, valid);
       outcome(diagnosticItem, config, 'refresh', status);
@@ -678,7 +750,8 @@ export function onCreateMessage(message) {
   if (!visibleSpell(message) || !isNewMessage(message, now, started)) return;
   if (recent.has(message.id)) return;
   const config = contentConfig();
-  recent.set(message.id, { expires: now + LIVE_MS, attempted: false, autoRequest: setting('autoRequest'),
+  // Casts overlapping a local batch stay cache-only, even if rendering finishes after release.
+  recent.set(message.id, { expires: now + LIVE_MS, attempted: localBatch, batchRevision, autoRequest: setting('autoRequest'),
     content: contentFor(message.item, config).catch(() => { outcome(message.item, config, 'miss', 'render-failure'); return null; }) });
   // Creation and chat rendering may arrive in either order.
   const root = rendered.get(message.id)?.root.deref();
@@ -700,6 +773,8 @@ export function onRenderMessage(message, root, cacheOnly = false) {
   }
   const state = reprocessButton(message, root, section);
   if (manual?.section === section && manual.signal === session.signal) return;
+  if (!canGenerate()) state.button.remove();
+  else state.button.hidden = shared();
   state.pending = true;
   state.hash = undefined;
   updateAction(state);
@@ -714,10 +789,12 @@ export function onRenderMessage(message, root, cacheOnly = false) {
   const signal = session.signal, id = message.id;
   let diagnosticConfig = contentConfig();
   const currentMessage = () => game.messages ? game.messages.get(id) : message;
-  const valid = () => !signal.aborted && generation.get(section) === token
-    && game.user?.id === diagnosticConfig.user && game.world?.id === diagnosticConfig.world
+  const source = sourceOf(message), backend = diagnosticConfig;
+  const backendValid = () => !signal.aborted && visibleSpell(currentMessage()) && sourceOf(currentMessage()) === source
+    && sameConfig(backend, contentConfig());
+  const valid = () => generation.get(section) === token && backendValid()
     && (!root.dataset.messageId || root.dataset.messageId === id) && currentMessage()?.id === id
-    && root.querySelector(CARD) === section && visibleSpell(currentMessage());
+    && root.querySelector(CARD) === section;
   let cacheStatus = 'miss';
   const diagnosticItem = { name: message.item.name };
   const finish = status => outcome(diagnosticItem, diagnosticConfig, cacheStatus, status);
@@ -740,8 +817,14 @@ export function onRenderMessage(message, root, cacheOnly = false) {
     const notice = async error => {
       if (await eligibleLive() && section.isConnected) warnLive(live, currentMessage(), error);
     };
+    const remote = backend.remote ? await publicPackSpell(currentMessage, valid, section) : null;
+    if (!valid()) { finish('stale'); return; }
+    if (backend.remote) state.button.hidden = !remote;
     let summary;
-    try { summary = await cache.get(content.hash, content.sections); } catch {
+    try {
+      summary = remote ? await remoteGet(content, signal) : await localGet(content);
+      if (remote && !await publicPackSpell(currentMessage, valid, section)) { finish('stale'); return; }
+    } catch {
       finish('cache-failure');
       await notice(new ProviderError('cache'));
       return;
@@ -752,23 +835,27 @@ export function onRenderMessage(message, root, cacheOnly = false) {
       if (!valid() || !paintable(section)) { finish('stale'); return; }
       if (!live.attempted) {
         live.attempted = true;
-        if (summary === null && !maintenance && !forceBulk && !manual && live.autoRequest && setting('autoRequest')) {
+        if (summary === null && canGenerate() && (!backend.remote || remote) && !localBatch && batchRevision === live.batchRevision && !maintenance && !forceBulk && !manual && live.autoRequest && setting('autoRequest')) {
           live.request = Promise.resolve().then(() => {
             let config;
-            try { config = providerConfig(); } catch { throw new ProviderError('config'); }
+            if (!backendValid() || !canGenerate()) throw new ProviderError('cancelled');
+            try { config = generationConfig(); } catch { throw new ProviderError('config'); }
             diagnosticConfig = config;
-            if (manual) throw new ProviderError('cancelled');
+            if (localBatch || batchRevision !== live.batchRevision || maintenance || forceBulk || manual) throw new ProviderError('cancelled');
             let admitted = false;
-            return obtain(content, config, { liveCheck: async () => {
+            return obtain(content, config, { remoteName: remote?.name, liveCheck: async () => {
               const eligibleCard = () => {
                 const current = currentMessage();
-                const card = rendered.get(message.id)?.root.deref()?.querySelector(CARD);
-                return !signal.aborted && setting('autoRequest') && live.expires >= Date.now() && current && visibleSpell(current)
+                const root = rendered.get(message.id)?.root.deref(), card = root?.querySelector(CARD);
+                return backendValid() && setting('autoRequest') && live.expires >= Date.now() && current?.id === id
+                  && tracked.get(root)?.id === id && (!root.dataset.messageId || root.dataset.messageId === id)
                   && paintable(card) ? card : null;
               };
               if (!await waitForConnection(eligibleCard)) return false;
               const current = currentMessage();
               if (!current || (await contentFor(current.item))?.hash !== content.hash || !eligibleCard()?.isConnected) return false;
+              if (config.remote && !await publicPackSpell(currentMessage, () => Boolean(eligibleCard()?.isConnected), eligibleCard())) return false;
+              if (!eligibleCard()?.isConnected) return false;
               if (!admitted) {
                 // Long attempts must not expire merely because the initial new-cast window elapsed.
                 admitted = true;
@@ -783,12 +870,13 @@ export function onRenderMessage(message, root, cacheOnly = false) {
       if (summary === null && live.request) {
         try { summary = await live.request; } catch (error) {
           finish(failureStatus(error));
-          if (setting('autoRequest')) await notice(error);
+          if (valid() && setting('autoRequest')) await notice(error);
           return;
         }
       }
     }
-    if (!valid() || !paintable(section) || (await contentFor(currentMessage()?.item))?.hash !== content.hash || !valid() || !paintable(section)) {
+    if (!valid() || !paintable(section) || (await contentFor(currentMessage()?.item))?.hash !== content.hash
+      || (remote && !await publicPackSpell(currentMessage, valid, section)) || !valid() || !paintable(section)) {
       finish('stale');
       return;
     }
@@ -806,7 +894,7 @@ export function onRenderMessage(message, root, cacheOnly = false) {
   }).finally(() => {
     if (generation.get(section) !== token || signal.aborted) return;
     state.pending = false;
-    if (!isDesignatedGM()) state.button.remove();
+    if (!isDesignatedGM() || !canGenerate() || state.button.hidden) state.button.remove();
     else updateAction(state);
   });
 }

@@ -2,6 +2,205 @@ import { ID, onCreateMessage, onRenderMessage, startLiveClock, onDesignationChan
 import { CacheMenu } from './menu.js';
 import { DEFAULT_SUMMARY_PROMPT } from './summary.js';
 import { safeReason, REASONING_EFFORTS } from './provider.js';
+import { hasToken, saveToken, service } from './remote.js';
+import { startJobs } from './jobs.js';
+
+const budgets = [
+  ['rpm', 'Requests per minute', 1], ['maxTokens', 'Maximum tokens per job', 1],
+  ['maxCost', 'Maximum USD per job', 'any'], ['inputPrice', 'Input USD per million tokens', 'any'],
+  ['outputPrice', 'Output USD per million tokens', 'any'], ['maxMinutes', 'Maximum minutes per job', 'any']
+];
+const effortChoices = Object.fromEntries([['', 'Provider default'], ...REASONING_EFFORTS.map((value, i) => [value, ['Low', 'Medium', 'High', 'Extra High', 'Maximum'][i]])]);
+
+function validServiceUrl(value) {
+  const url = new URL(value);
+  if (url.username || url.password || url.search || url.hash || value.endsWith('/') || value !== value.trim() ||
+      !(url.protocol === 'https:' || url.protocol === 'http:' && (['localhost', '[::1]'].includes(url.hostname) || /^127(?:\.\d{1,3}){3}$/.test(url.hostname)))) {
+    throw new Error('Enter an HTTPS base URL (HTTP only on loopback), without credentials or a trailing slash.');
+  }
+  return value;
+}
+
+// All connection credentials and remote configuration drafts are unnamed controls.
+function renderSharedSettings(field) {
+  const url = field('serviceUrl');
+  const anchor = url?.closest('.form-group');
+  const form = url?.closest('form');
+  if (!anchor || !form || form.querySelector('[data-psh-service]')) return;
+  anchor.insertAdjacentHTML('afterend', `
+    <div class="form-group psh-setting" data-psh-service>
+      <label for="psh-service-token">Shared server token (this browser only)</label>
+      <div class="form-fields"><input id="psh-service-token" type="password" autocomplete="new-password" spellcheck="false" aria-describedby="psh-service-hint"></div>
+      <p class="hint" id="psh-service-hint">Enter the token after the URL. Save Changes stores it locally for that exact endpoint. Blank keeps the saved token for the same URL.</p>
+      <label class="psh-check"><input type="checkbox" id="psh-service-clear"> Forget token for this URL on save</label>
+      <button type="button" id="psh-service-test">Test shared connection</button>
+      <p class="hint" role="status" aria-atomic="true"></p>
+    </div>
+    <details class="psh-setting psh-remote-config" data-psh-remote-config>
+      <summary>Shared server AI configuration</summary>
+      <p>Use Save Changes for the shared server URL and token, then Load server settings. Use Save server settings below for the provider and job limits. Admin token required; this affects all connected campaigns. Browser-local provider settings are never sent.</p>
+      <button type="button" data-remote="load">Load server settings</button>
+      <fieldset disabled data-remote="fields"><legend>Server provider and job limits (Save server settings)</legend></fieldset>
+      <div class="psh-actions"><button type="button" data-remote="save" disabled>Save server settings</button><button type="button" data-remote="test" disabled>Test saved server provider</button></div>
+      <p class="hint">Provider test uses synthetic text and may cost money. Zero limits disable caps; zero prices do not mean requests are free.</p>
+      <p role="status" aria-atomic="true" data-remote="status"></p>
+    </details>`);
+  const group = form.querySelector('[data-psh-service]');
+  const token = group.querySelector('input[type=password]'), clear = group.querySelector('input[type=checkbox]');
+  const test = group.querySelector('button'), status = group.querySelector('[role=status]');
+  const remote = form.querySelector('[data-psh-remote-config]');
+  const find = key => remote.querySelector(`[data-remote="${key}"]`);
+  const fields = find('fields'), remoteStatus = find('status');
+  const specs = [
+    ['providerUrl', 'Chat completions URL', 'text'], ['model', 'Model', 'text'],
+    ['summaryPrompt', 'Summary prompt (blank follows default)', 'textarea'], ['reasoningEffort', 'Reasoning effort', 'select'],
+    ['requestTimeout', 'Request timeout (seconds)', 'number', 1, 5, 180],
+    ['concurrency', 'Concurrency', 'number', 1, 1], ['retryOnce', 'Retry once', 'checkbox'],
+    ...budgets.map(([key, label, step]) => [key, label, 'number', step, 0])
+  ];
+  const controls = Object.fromEntries(specs.map(([key, label, type, step, min, max]) => {
+    const row = document.createElement('label');
+    row.className = type === 'checkbox' ? 'psh-check' : 'psh-remote-field';
+    row.textContent = label;
+    const control = document.createElement(type === 'textarea' || type === 'select' ? type : 'input');
+    if (control.tagName === 'INPUT') control.type = type;
+    if (type === 'number') { control.min = min; control.step = step; if (max != null) control.max = max; }
+    if (type === 'select') for (const [value, text] of Object.entries(effortChoices)) control.add(new Option(text, value));
+    if (type === 'textarea') control.rows = 4;
+    row.append(control); fields.append(row);
+    return [key, control];
+  }));
+  fields.insertAdjacentHTML('beforeend', `<label class="psh-remote-field">New server API key (write only)<input type="password" autocomplete="new-password" data-remote="key" spellcheck="false"></label><label class="psh-check"><input type="checkbox" data-remote="clear"> Clear server API key</label><p class="hint" data-remote="key-status"></p>`);
+  const key = find('key'), clearKey = find('clear');
+  // Remote drafts do not participate in native SettingsConfig form validation or submission.
+  for (const control of remote.querySelectorAll('input, textarea, select')) control.setAttribute('form', 'psh-remote-unowned');
+  let previousUrl = url.value, loadedUrl = '', loadedIdentity = '', admin = false, busy = false, revision = 0, providerUrl = '';
+  const backend = field('backend');
+  const permittedRole = () => Boolean(game.user?.isGM && form.isConnected);
+  const allowed = () => permittedRole() && (!backend || backend.value === 'shared');
+  const savedUrl = () => game.settings.get(ID, 'serviceUrl');
+  const identity = () => JSON.stringify([game.user?.id, game.world?.id, savedUrl(), url.value, backend?.value, backend ? game.settings.get(ID, 'backend') : null]);
+  const sameConnection = () => allowed() && (!backend || game.settings.get(ID, 'backend') === 'shared') && url.value === savedUrl() && !token.value && !clear.checked && hasToken(savedUrl());
+  const readyToEdit = () => sameConnection() && loadedUrl === savedUrl() && loadedIdentity === identity() && admin;
+  const refresh = () => {
+    const permitted = allowed(), ready = readyToEdit();
+    if (!permittedRole()) { token.value = ''; key.value = ''; }
+    token.disabled = !permitted || busy || clear.checked;
+    clear.disabled = test.disabled = !permitted || busy;
+    find('load').disabled = !sameConnection() || busy;
+    fields.disabled = find('save').disabled = find('test').disabled = !ready || busy;
+    key.disabled = clearKey.checked;
+  };
+  const invalidate = () => {
+    revision++; admin = false; loadedUrl = ''; loadedIdentity = ''; key.value = ''; clearKey.checked = false;
+    for (const control of Object.values(controls)) { if (control.type === 'checkbox') control.checked = false; else control.value = ''; }
+    find('key-status').textContent = '';
+    remoteStatus.textContent = 'Save the connection, then load server settings.';
+    refresh();
+  };
+  const urlChanged = () => {
+    if (url.value === previousUrl) return;
+    previousUrl = url.value; token.value = ''; clear.checked = false; invalidate();
+    status.textContent = 'URL changed. Enter its token before testing or saving.';
+  };
+  const credentialChanged = () => {
+    if (clear.checked) token.value = '';
+    invalidate();
+    status.textContent = clear.checked ? 'Saved token will be forgotten on Save Changes.' : token.value ? 'Unsaved token. Test the connection or save changes.' : 'No token entered. Only a saved token for this exact URL can be used.';
+  };
+  url.addEventListener('input', urlChanged); url.addEventListener('change', urlChanged);
+  token.addEventListener('input', credentialChanged); clear.addEventListener('change', credentialChanged);
+  const backendChanged = () => { revision++; refresh(); };
+  backend?.addEventListener('input', backendChanged);
+  backend?.addEventListener('change', backendChanged);
+  const providerUrlChanged = () => {
+    if (controls.providerUrl.value !== providerUrl) { providerUrl = controls.providerUrl.value; key.value = ''; clearKey.checked = false; find('key-status').textContent = 'Provider URL changed. Enter a new key if needed; the saved key cannot carry over.'; refresh(); }
+  };
+  controls.providerUrl.addEventListener('input', providerUrlChanged);
+  controls.providerUrl.addEventListener('change', providerUrlChanged);
+  clearKey.addEventListener('change', () => { if (clearKey.checked) key.value = ''; refresh(); });
+  const showSaved = data => {
+    admin = data.admin === true; loadedUrl = savedUrl(); loadedIdentity = identity();
+    for (const [name, control] of Object.entries(controls)) {
+      if (control.type === 'checkbox') control.checked = Boolean(data[name]); else control.value = data[name] ?? '';
+    }
+    providerUrl = controls.providerUrl.value;
+    key.value = ''; clearKey.checked = false;
+    find('key-status').textContent = data.hasKey ? 'A key is saved on the server. Blank retains it only for the same provider URL.' : 'No key saved on the server.';
+  };
+  const run = async (output, task) => {
+    if (!allowed() || busy) return;
+    busy = true; refresh(); output.textContent = 'Contacting shared server…';
+    const started = revision, connection = identity();
+    const current = () => allowed() && revision === started && identity() === connection;
+    try { const message = await task(current); if (current()) output.textContent = message; }
+    catch { if (current()) output.textContent = 'Could not complete the request. Check the URL, token permissions, server availability and browser Local network access, then reload or test again.'; }
+    finally {
+      if (!current() && output.textContent === 'Contacting shared server…') output.textContent = 'Connection or backend changed. Test or load again.';
+      busy = false; refresh();
+    }
+  };
+  test.addEventListener('click', () => {
+    urlChanged();
+    return run(status, async () => {
+      const endpoint = validServiceUrl(url.value);
+      if (clear.checked || (!token.value && endpoint !== savedUrl())) return 'Enter a token for the draft URL to test it.';
+      const result = await service('/v1/settings', { url: endpoint, ...(token.value ? { token: token.value } : {}) });
+      return `Connection successful. Token role: ${result.admin ? 'Admin' : 'Use only'}. ${endpoint !== savedUrl() || token.value ? 'Save Changes to keep this connection.' : ''}`;
+    });
+  });
+  find('load').addEventListener('click', () => {
+    if (!sameConnection() || busy) return;
+    admin = false;
+    return run(remoteStatus, async current => {
+      const data = await service('/v1/settings');
+      if (!current() || !sameConnection()) return 'Connection changed. Load again.';
+      showSaved(data);
+      return admin ? 'Loaded server settings.' : 'Use-only token: settings are read-only. Save an admin token to edit.';
+    });
+  });
+  find('save').addEventListener('click', () => {
+    if (!readyToEdit() || busy) return;
+    providerUrlChanged();
+    const body = {};
+    for (const [name, control] of Object.entries(controls)) {
+      body[name] = control.type === 'checkbox' ? control.checked : control.type === 'number' ? Number(control.value) : control.value;
+      if (control.type === 'number' && (!control.value || !Number.isFinite(body[name]) || !control.reportValidity())) return;
+    }
+    if (key.value) body.key = key.value;
+    if (clearKey.checked) body.clearKey = true;
+    admin = false;
+    return run(remoteStatus, async current => {
+      const data = await service('/v1/settings', { method: 'PUT', body });
+      if (current() && sameConnection()) showSaved(data);
+      return 'Server settings saved for all connected campaigns.';
+    });
+  });
+  find('test').addEventListener('click', () => {
+    if (!readyToEdit() || busy) return;
+    return run(remoteStatus, async () => { await service('/v1/test', { method: 'POST', body: {} }); return 'Saved server provider responded successfully.'; });
+  });
+  remote.addEventListener('keydown', event => { if (event.key === 'Enter' && event.target.matches('input:not([type=checkbox])')) event.preventDefault(); });
+  form.addEventListener('reset', () => {
+    token.value = ''; clear.checked = false; invalidate();
+    queueMicrotask(() => { urlChanged(); refresh(); });
+  });
+  form.addEventListener('submit', event => {
+    if (event.defaultPrevented || !form.contains(group)) return;
+    try {
+      if (!permittedRole()) throw new Error('Reopen settings as GM.');
+      if (!allowed()) return;
+      if (busy) throw new Error('Wait for the test to finish.');
+      urlChanged();
+      if (url.value || backend?.value === 'shared') validServiceUrl(url.value);
+      if (token.value || clear.checked) saveToken(url.value, token.value, clear.checked);
+      token.value = ''; clear.checked = false;
+      revision++; admin = false; loadedIdentity = ''; refresh();
+    } catch { event.preventDefault(); event.stopImmediatePropagation(); status.textContent = 'Cannot save connection. Check the base URL and token or wait for the request to finish.'; }
+  }, { capture: true });
+  try { status.textContent = hasToken(url.value) ? 'Token saved for this URL.' : 'No token saved for this URL.'; } catch { status.textContent = 'Enter a valid base URL.'; }
+  refresh();
+}
 
 function supported() {
   return game.release.generation === 14 && game.system.id === 'pf2e' && /^8\./.test(game.system.version);
@@ -92,7 +291,7 @@ function renderPromptOverride(field) {
     if (!form.contains(group)) return;
     if (game.user?.isGM) {
       sync();
-      if (prompt.reportValidity()) return;
+      if (group.hasAttribute('data-psh-inactive') || prompt.reportValidity()) return;
     }
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -118,10 +317,14 @@ function preferenceGroup(control) {
 
 function refreshProcessorStatus(root = document) {
   for (const status of root.querySelectorAll('[data-psh-processor-status]')) {
-    if (!game.user?.isGM) continue;
+    if (!game.user?.isGM) {
+      const settings = status.closest('#settings-config');
+      if (settings) renderProviderSettings(null, settings);
+      continue;
+    }
     const processor = processingGM();
-    const message = processor ? `Processing GM (saved settings): ${processor.name}`
-      : 'Saved settings: no GM ready. Enable processing, enter URL and model, then save.';
+    const message = processor ? 'A GM session is available to manage summaries.'
+      : 'No GM session is available. Enable this GM session and save changes to manage the cache.';
     if (status.textContent !== message) status.textContent = message;
   }
 }
@@ -138,9 +341,8 @@ function renderProviderSettings(app, html) {
   }
   const menus = html.querySelectorAll(`[data-key="${ID}.cache"], [data-menu="${ID}.cache"], [data-tab="${ID}"] button:is([data-action="menu"], [data-action="submenu"])`);
   if (!gm) {
-    html.querySelectorAll('[data-psh-credentials], [data-psh-clear-group], [data-psh-test]').forEach(group => {
-      const password = group.querySelector('input[type="password"]');
-      if (password) password.value = '';
+    html.querySelectorAll('[data-psh-credentials], [data-psh-clear-group], [data-psh-test], [data-psh-service], [data-psh-remote-config], [data-psh-scope]').forEach(group => {
+      for (const password of group.querySelectorAll('input[type="password"]')) password.value = '';
       group.remove();
     });
     for (const group of html.querySelectorAll(`[data-tab="${ID}"] .form-group`)) {
@@ -181,8 +383,63 @@ function renderProviderSettings(app, html) {
     process.setAttribute('aria-describedby', [process.getAttribute('aria-describedby'), status.id].filter(Boolean).join(' '));
   }
   refreshProcessorStatus(html);
+  // Keep native named settings and save behavior; order by scope rather than registration order.
+  const localNames = ['providerUrl', 'model', 'reasoningEffort', 'summaryPromptOverride', 'requestTimeout', 'retryOnce', 'concurrency', ...budgets.map(([key]) => key), 'debugLogging'];
+  const groups = [
+    ['This world', ['visibility', 'autoRequest']],
+    ['This GM session', ['processHere', 'backend', 'serviceUrl']],
+    ['This browser · local AI only (Save Changes)', localNames]
+  ];
+  if (!html.querySelector('[data-psh-scope]')) {
+    const first = field('visibility')?.closest('.form-group');
+    if (first) {
+      const marker = document.createComment('settings order'); first.before(marker);
+      for (const [title, names] of groups) {
+        const heading = document.createElement('h3'); heading.dataset.pshScope = names === localNames ? 'local' : ''; heading.textContent = title;
+        marker.before(heading);
+        for (const name of names) { const group = field(name)?.closest('.form-group'); if (group) marker.before(group); }
+      }
+      marker.remove();
+    }
+  }
+  for (const [name, , step] of budgets) {
+    const control = field(name);
+    if (control?.type === 'number') { control.min = '0'; control.step = String(step); }
+  }
+  renderSharedSettings(field);
   const url = field('providerUrl'), model = field('model'), effort = field('reasoningEffort');
   renderPromptOverride(field);
+  const backend = field('backend');
+  const syncBackend = () => {
+    if (!backend) return;
+    const remote = backend.value === 'shared';
+    // Foundry owns native hidden state (including category search). Keep backend scope independent.
+    const scope = (node, inactive) => node?.toggleAttribute('data-psh-inactive', inactive);
+    const settingScope = (node, inactive) => {
+      scope(node, inactive);
+      // Exclude inactive drafts from native validation and submission without losing their values.
+      for (const control of node?.querySelectorAll('range-picker, input, select, textarea') ?? []) {
+        if (inactive && !control.disabled) {
+          control.disabled = true;
+          control.dataset.pshBackendDisabled = '';
+        } else if (!inactive && control.hasAttribute('data-psh-backend-disabled')) {
+          control.disabled = false;
+          delete control.dataset.pshBackendDisabled;
+        }
+      }
+    };
+    settingScope(field('serviceUrl')?.closest('.form-group'), !remote);
+    for (const name of localNames) settingScope(field(name)?.closest('.form-group'), remote);
+    for (const node of html.querySelectorAll('[data-psh-service], [data-psh-remote-config]')) scope(node, !remote);
+    for (const node of html.querySelectorAll('[data-psh-scope="local"], [data-psh-credentials], [data-psh-clear-group], [data-psh-test]')) scope(node, remote);
+  };
+  if (backend && !backend.hasAttribute('data-psh-backend-bound')) {
+    backend.dataset.pshBackendBound = '';
+    backend.addEventListener('input', syncBackend);
+    backend.addEventListener('change', syncBackend);
+    backend.closest('form')?.addEventListener('reset', () => queueMicrotask(syncBackend));
+  }
+  syncBackend();
   const modelGroup = model?.closest('.form-group');
   const anchor = effort?.closest('.form-group');
   const form = model?.closest('form');
@@ -215,13 +472,14 @@ function renderProviderSettings(app, html) {
   const button = test.querySelector('button');
   const status = test.querySelector('[role="status"]');
   const allowed = () => Boolean(game.user?.isGM);
+  const localActive = () => allowed() && (!backend || backend.value === 'local');
   const refresh = () => {
-    const permitted = allowed();
+    const permitted = localActive();
     input.disabled = !permitted || clear.checked;
     clear.disabled = !permitted;
-    button.disabled = !permitted;
+    button.disabled = !permitted || testing;
     button.setAttribute('aria-disabled', String(!permitted || testing));
-    if (!permitted) {
+    if (!allowed()) {
       input.value = '';
       keyStatus.textContent = 'Only GMs can use the API key.';
       return;
@@ -236,6 +494,8 @@ function renderProviderSettings(app, html) {
     status.textContent = testing ? 'Testing previous values…' : '';
     refresh();
   };
+  backend?.addEventListener('input', changed);
+  backend?.addEventListener('change', changed);
   clear.addEventListener('change', () => {
     if (clear.checked) input.value = '';
     changed();
@@ -263,7 +523,7 @@ function renderProviderSettings(app, html) {
   }
   refresh();
   button.addEventListener('click', async () => {
-    if (testing || !allowed()) return;
+    if (testing || !localActive()) return;
     urlChanged();
     testing = true;
     const started = revision, testedEffort = effort.value;
@@ -274,7 +534,7 @@ function renderProviderSettings(app, html) {
       await testProviderConnection(url.value, model.value, input.value, clear.checked, timeout?.value, effort.value);
       result = 'Connection successful. Provider returned a valid response.';
     } catch (error) {
-      result = safeReason(error, 'config');
+      result = `${safeReason(error, 'config')}${error?.category === 'network' ? ' Check browser Local network access.' : ''}`;
     } finally {
       testing = false;
       status.textContent = !allowed() ? 'Only GMs can test the connection.'
@@ -285,7 +545,7 @@ function renderProviderSettings(app, html) {
   // Save on explicit native form submission, before Foundry writes client
   // settings. Endpoint binding makes the credential safe regardless of write order.
   form.addEventListener('submit', event => {
-    if (!form.contains(group) || event.defaultPrevented || !allowed()) return;
+    if (!form.contains(group) || event.defaultPrevented || !localActive()) return;
     urlChanged();
     try {
       saveProviderKey(url.value, input.value, clear.checked);
@@ -299,6 +559,7 @@ function renderProviderSettings(app, html) {
       (input.disabled ? clear : input).focus();
     }
   }, { capture: true });
+  syncBackend();
 }
 
 Hooks.once('init', () => {
@@ -316,9 +577,12 @@ Hooks.once('init', () => {
     scope: 'user', type: Boolean, default: true, onChange: safely(refreshVisibility)
   });
   register('processHere', {
-    name: 'Process spells in this browser', hint: 'Let this GM session process spells. Only one GM processes at a time. AI requests may cost money. Credentials stay in this browser.',
+    name: 'Manage summaries in this GM session', hint: 'Opt in to cache access and sharing, even without AI configured. Only one GM session is selected. AI requests may cost money.',
     type: Boolean, default: false, onChange: safely(refreshSharing)
   });
+  register('backend', { name: 'Cache and AI location', hint: 'This browser keeps local summaries and AI settings here. Shared server uses the configured server for compendium summaries and AI jobs.', type: String, choices: { local: 'This browser', shared: 'Shared server' }, default: 'local', onChange: safely(refreshSharing) });
+  register('serviceUrl', { name: 'Shared server base URL', hint: 'HTTPS (HTTP on loopback only), no trailing slash. Only used for shared server access.', type: String, default: '', onChange: safely(refreshSharing) });
+  for (const [key, name] of budgets) register(key, { name, hint: key.endsWith('Price') ? 'USD per million tokens. Zero means no price configured, not necessarily free.' : 'Zero disables this limit. Applies to local jobs.', type: Number, default: 0 });
   register('summaryPrompt', { config: false, type: String, default: '' });
   register('summaryPromptOverride', {
     name: 'Summary prompt', hint: 'Summary style only; rules safeguards always apply. Changed prompts need matching summaries; saving makes no requests.',
@@ -352,6 +616,7 @@ Hooks.once('init', () => {
   Hooks.once('ready', () => {
     startLiveClock();
     startSharing();
+    if (globalThis.document) startJobs();
     Hooks.on('createChatMessage', safely(onCreateMessage));
   });
 });

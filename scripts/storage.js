@@ -2,8 +2,9 @@ import { validateSummary } from './summary.js';
 
 const DB_NAME = 'pf2e-chat-card-clarity';
 const STORE = 'summaries';
-// FNV-1a 64-bit fingerprint of the source, not an authentication hash.
-const isHash = hash => typeof hash === 'string' && hash.length === 19 && /^s3:[a-f0-9]{16}$/.test(hash);
+const isLegacyHash = hash => typeof hash === 'string' && hash.length === 19 && /^s3:[a-f0-9]{16}$/.test(hash);
+const isContentHash = hash => typeof hash === 'string' && hash.length === 67 && /^s4:[a-f0-9]{64}$/.test(hash);
+const isHash = hash => isContentHash(hash) || isLegacyHash(hash);
 const MAX_ENTRIES = 50_000;
 const MAX_ENTRY_CHARS = 128 * 1024;
 const MAX_IMPORT_CHARS = 32 * 1024 * 1024;
@@ -21,14 +22,14 @@ function validRecord(record) {
 
 // Imports lack source boundaries. Every read validates them again.
 function validateImport(data) {
-  if (!hasShape(data, ['version', 'entries']) || data.version !== 3 || !Array.isArray(data.entries)) {
+  if (!hasShape(data, ['version', 'entries']) || ![3, 4].includes(data.version) || !Array.isArray(data.entries)) {
     throw new Error('Invalid spell cache export format.');
   }
   if (data.entries.length > MAX_ENTRIES) throw new Error('Spell cache import is too large.');
   const hashes = new Set();
   let chars = 0;
   return Array.from(data.entries, record => {
-    if (!validRecord(record) || hashes.has(record.hash)) throw new Error('Invalid spell cache entry.');
+    if (!validRecord(record) || (data.version === 3 && !isLegacyHash(record.hash)) || hashes.has(record.hash)) throw new Error('Invalid spell cache entry.');
     hashes.add(record.hash);
     chars += JSON.stringify(record).length;
     if (chars > MAX_IMPORT_CHARS) throw new Error('Spell cache import is too large.');
@@ -72,18 +73,28 @@ export class SpellCache {
     });
   }
 
-  async get(hash, sections) {
+  async get(hash, sections, legacyHash) {
     if (!isHash(hash) || !Array.isArray(sections) || !sections.length) return null;
-    const record = await this.#transaction('readonly', (store, done) => {
+    const migrate = isContentHash(hash) && isLegacyHash(legacyHash);
+    const checked = (record, expected) => {
+      if (!validRecord(record) || record.hash !== expected) return null;
+      try { return validateSummary(record.summary, sections); } catch { return null; }
+    };
+    return this.#transaction(migrate ? 'readwrite' : 'readonly', (store, done) => {
       const request = store.get(hash);
-      request.onsuccess = () => done(request.result);
+      request.onsuccess = () => {
+        if (request.result !== undefined || !migrate) return done(checked(request.result, hash));
+        const old = store.get(legacyHash);
+        old.onsuccess = () => {
+          const summary = checked(old.result, legacyHash);
+          if (summary) {
+            store.put({ hash, summary });
+            store.delete(legacyHash);
+          }
+          done(summary);
+        };
+      };
     });
-    if (!validRecord(record) || record.hash !== hash) return null;
-    try {
-      return validateSummary(record.summary, sections);
-    } catch {
-      return null;
-    }
   }
 
   async put(hash, sections, summary) {
@@ -102,7 +113,8 @@ export class SpellCache {
       const request = store.getAll();
       request.onsuccess = () => done(request.result.filter(validRecord));
     });
-    return { version: 3, entries };
+    // Local backups retain unmatched v3 entries alongside migrated v4 entries.
+    return { version: 4, entries };
   }
 
   async importData(data) {

@@ -1,38 +1,77 @@
 <section class="psh-cache-content">
   {{#if allowed}}
-    <section>
-      <h2>Process spell compendium</h2>
-      <p>Cached summaries: <strong data-value="count">—</strong></p>
-      <p>Process missing or changed spells; skip current results. Rerun to resume or retry uncached failures.</p>
+    <section data-cache-controls>
+      <h2>Spell compendium jobs</h2>
+      <p>Job location: <strong data-value="backend"></strong>. Scan checks the cache without AI requests.</p>
+      <p data-value="job-lifetime"></p>
+      <p data-value="provider-status" role="status"></p>
       <div class="psh-actions">
-        <button type="button" data-action="process" data-idle>Process compendium</button>
-        <button type="button" data-action="cancel" disabled>Cancel run</button>
+        <button type="button" data-action="process" data-idle>Scan missing spells</button>
+        <button type="button" data-action="force" data-idle>Scan all (include cached)</button>
       </div>
+      <p data-value="scan">Scan first to see totals, skipped and pending spells.</p>
+      <label class="psh-field" for="psh-job-max">Maximum spells to request (0 = all pending; job limit 5000)</label>
+      <input id="psh-job-max" data-limit data-idle type="number" min="0" max="5000" step="1" value="25">
+      <div class="psh-actions">
+        <button type="button" data-action="sample" data-scan disabled>Run sample (up to 25)</button>
+        <button type="button" data-action="submit" data-scan disabled>Start job</button>
+      </div>
+      <p class="hint">AI requests may cost money. Force reprocess includes cached spells. A sample helps estimate the remaining cost and time.</p>
       <p class="psh-status" data-value="process-status" role="status" aria-atomic="true" tabindex="-1"></p>
-      <dl class="psh-counts" aria-label="Current or last run counts">
-        <dt>Total</dt><dd data-value="total">—</dd>
-        <dt>Pending</dt><dd data-value="pending">—</dd>
-        <dt>Skipped</dt><dd data-value="skipped">—</dd>
-        <dt>Failed</dt><dd data-value="failed">—</dd>
-        <dt>Completed</dt><dd data-value="completed">—</dd>
-      </dl>
-      <p>Spell descriptions are sent to your AI provider and may incur API costs. Force reprocess repeats requests even for cached spells.</p>
-      <button type="button" data-action="force" data-idle>Force reprocess all spells</button>
     </section>
-    <section>
-      <h2>Manage cache files</h2>
-      <p>The cache is shared across worlds on this Foundry server in this browser. JSON exports contain cached summaries, not your API key.</p>
-      <div class="psh-actions">
-        <button type="button" data-action="export" data-idle>Export JSON</button>
-        <button type="button" data-action="clear" data-idle>Clear cache</button>
+    <section data-cache-controls>
+      <h2>Recent jobs</h2>
+      <label class="psh-field" for="psh-recent-job">Select job</label>
+      <select id="psh-recent-job" data-jobs data-idle><option value="">No jobs loaded</option></select>
+      <button type="button" data-action="refresh" data-idle>Refresh jobs</button>
+      <p data-value="job-state" role="status" aria-atomic="true">No job selected.</p>
+      <div data-job-details hidden>
+        <label class="psh-field" for="psh-job-progress">Job progress (spells processed)</label>
+        <progress id="psh-job-progress" data-progress max="1" value="0"></progress>
+        <dl class="psh-counts" aria-label="Selected job counts">
+          <dt>Total</dt><dd data-value="total">—</dd>
+          <dt>Pending (includes in-flight)</dt><dd data-value="pending">—</dd>
+          <dt>Skipped</dt><dd data-value="skipped">—</dd>
+          <dt>Completed</dt><dd data-value="completed">—</dd>
+          <dt>Failed</dt><dd data-value="failed">—</dd>
+          <dt>Uncertain</dt><dd data-value="uncertain">—</dd>
+        </dl>
+        <p data-value="usage">Usage and cost: —</p>
+        <p data-value="eta"></p>
+        <p data-value="estimate"></p>
+        <p data-value="reason"></p>
+        <details><summary>Failure details</summary><ul data-failures></ul></details>
+        <div class="psh-actions">
+          <button type="button" data-action="pause" disabled>Pause</button>
+          <button type="button" data-action="resume" disabled>Resume</button>
+          <button type="button" data-action="cancel" disabled>Cancel job</button>
+          <button type="button" data-action="retry" disabled>Retry failures</button>
+        </div>
       </div>
-      <label class="psh-field" for="psh-cache-file">Import cache JSON</label>
-      <input id="psh-cache-file" type="file" data-file data-idle accept=".json,application/json" aria-describedby="psh-cache-file-hint">
-      <p id="psh-cache-file-hint">Choose a cache JSON file up to 20 MiB.</p>
-      <button type="button" data-action="import" data-idle>Import JSON</button>
-      <p class="psh-status" data-value="files-status" role="status" aria-atomic="true"></p>
     </section>
+    <section data-cache-controls>
+      <h2>Browser cache files</h2>
+      <p>Local cached summaries: <strong data-value="count">—</strong>. This cache spans worlds in this browser on this Foundry server.</p>
+      <div class="psh-actions">
+        <button type="button" data-action="export" data-idle>Export local JSON</button>
+        <button type="button" data-action="clear" data-idle>Clear local cache</button>
+      </div>
+      <label class="psh-field" for="psh-cache-file">Cache JSON file (up to 20 MiB)</label>
+      <input id="psh-cache-file" type="file" data-file data-idle accept=".json,application/json">
+      <button type="button" data-action="import" data-idle>Import locally (v3 or v4)</button>
+      <div data-shared-files hidden>
+        <h2>Shared server cache files</h2>
+        <p>Transfers summaries to or from the shared server. Import and migration require an admin token; existing entries are kept.</p>
+        <div class="psh-actions">
+          <button type="button" data-action="remoteExport" data-idle>Export shared JSON</button>
+          <button type="button" data-action="remoteImport" data-idle>Import to shared (v4)</button>
+          <button type="button" data-action="migrate" data-idle>Copy local cache to shared</button>
+        </div>
+      </div>
+      <p class="psh-status" data-value="files-status" role="status" aria-atomic="true" tabindex="-1"></p>
+    </section>
+    <p data-value="access" role="status"></p>
   {{else}}
-    <p>Only the processing GM can manage the cache. Check the processing status in Module Settings. To opt in, check Process spells in this browser, configure the provider URL and model, select Save Changes, then reopen this menu.</p>
+    <p>Only the selected GM session can manage the cache. Enable cache management in Module Settings, save changes, then reopen this menu. AI configuration is not required for cache access.</p>
   {{/if}}
 </section>

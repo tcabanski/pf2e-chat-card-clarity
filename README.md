@@ -1,93 +1,112 @@
-# PF2e Chat Card Clarity — v0.5.0 public test prerelease
+# PF2e Chat Card Clarity — v0.6.0 public test prerelease
 
-AI-assisted combat reference summaries for **spell chat cards only**. A GM's browser processes spells; other GMs and, optionally, players can see summaries in their own chat. Spell and chat documents are not edited. Supports Foundry VTT **v14** and Pathfinder Second Edition **8.x** (integration based on PF2e 8.7.2).
+AI-assisted combat reference summaries for **spell chat cards only**. Summaries are displayed without editing chat documents or removing the original spell controls. Supports Foundry VTT **v14** and Pathfinder Second Edition **8.x** (integration based on PF2e 8.7.2). This is a public test prerelease, not verified in a live Foundry deployment.
 
 ## Install or update
 
-Once published, use the [v0.5.0 manifest](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.5.0/module.json) in Foundry's Setup → Add-on Modules → Install Module, or download [module.zip](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.5.0/module.zip).
+Once published, use the [v0.6.0 manifest](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.6.0/module.json) in Foundry's Setup → Add-on Modules → Install Module, or download [module.zip](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.6.0/module.zip). Enable the module in your PF2e world. No other Foundry modules required.
 
-Enable the module in your PF2e world. No dependencies are required.
-
-**Updating:** Keep the existing module installed. Foundry's **Check Updates** follows the stable manifest below; use the release manifest for this specific test version.
+**Updating:** Keep the existing module installed. Foundry's Check Updates follows the stable manifest; use the specific test release manifest above for this prerelease.
 
 ```text
 https://raw.githubusercontent.com/tcabanski/pf2e-chat-card-clarity/main/module.json
 ```
 
-In 0.5.0, there is no separate GM selector. Each GM willing to process spells must check **Process spells in this browser** and save, even when upgrading. A valid provider URL and model are required; an API key is optional. Existing matching cached results remain unchanged. Legacy blank prompts and exact shipped defaults follow the current built-in default; other saved prompts remain overrides.
+Back up your cache before upgrading. Each GM willing to process spells must enable **Manage summaries in this GM session**, even when using the shared service. Confirm backend, credentials and limits before enabling automatic requests. See cache migration below; upgrading does not require paying to regenerate everything.
 
-**Fresh install:** Disable or uninstall PF2e Spell Highlighter (`pf2e-spell-highlighter`) first if installed. Its settings, credentials and cache are not migrated; old cache exports cannot be imported.
+**Fresh install:** Disable or uninstall the older PF2e Spell Highlighter (`pf2e-spell-highlighter`) first if installed. Its settings, credentials and cache exports are not compatible.
 
-## For players
+## Players
 
-The GM controls **Spell summary visibility** for the world:
+The GM sets **Spell summary visibility** for the world: **GM Only** (default) or **GM and Players**. Players receive read-only summaries for eligible public, non-blind, non-whispered spell cards when matching summaries exist. Players do not need credentials.
 
-- **GM Only** (default): players see original spells.
-- **GM and Players**: players can see available summaries of eligible spell cards.
+To see original text in your own chat, turn off **Show spell summaries in my chat** in Configure Settings → PF2e Chat Card Clarity. This does not change other users' views, processing or data already shared. Use **Show original** / **Show summary** on individual cards without making AI requests. Original enriched controls and generated spell statistics remain available. **Always consult the original spell for adjudication.**
 
-To see only original spell text in your own chat, open Configure Settings → PF2e Chat Card Clarity, uncheck **Show spell summaries in my chat** (on by default for players), and click **Save Changes**. This native per-user setting belongs to your account in this world. It does not change what other users see, GM processing, or what data is sent to the provider. Disabling summaries does not recall data already shared.
+## GMs: choose a backend
 
-Use **Show original** / **Show summary** on an individual card to switch its text independently of the saved preference, without an AI request. Original enriched controls and generated spell statistics remain available. **Always consult the original spell for adjudication.**
+Open Configure Settings → PF2e Chat Card Clarity. Local is the default; a shared service is optional. Using either backend for cached summaries does not require enabling AI or configuring a model.
 
-Players receive read-only summaries only for eligible public, non-blind, non-whispered spell cards they can see and for which a matching summary is available. The module does not redistribute whispers, and players do not need provider credentials. If the item is unavailable, hidden or cannot be resolved, a summary is unavailable, or no GM is ready, the original may remain visible.
+- **Local:** The GM's browser uses its IndexedDB summary cache and, for generation, sends requests directly to an OpenAI-compatible provider. No additional server required. Homebrew stays local by default.
+- **Shared:** An independently hosted, single-tenant service stores summaries and runs persistent jobs, optionally contacting a configured provider on your behalf. Multiple eligible GM browsers can use the same cache. For the recommended Linux Docker Compose + Tailscale Serve setup, follow [tailnet setup and startup](server/TAILNET.md) (no Caddy required); see [service deployment and recovery](server/README.md) for details. Choose shared only if you trust the service operator with the spells you submit.
 
-## For GMs
+Set **Manage summaries in this GM session** on each participating GM's client. This is required in both modes and does not itself enable automatic AI requests. Choose world visibility, save settings and use one active browser/tab per GM. Foundry elects an eligible GM using `getDesignatedUser` (role, then internal ID), including for cache-only sharing. If that GM disconnects, another eligible GM can serve future requests. Different local caches or backend selections can yield different results. Only the designated GM makes automatic shared requests; failover does not guarantee exactly-once processing.
 
-### Set up processing
+### Local configuration
 
-1. Open Configure Settings → PF2e Chat Card Clarity. Each willing GM configures their own provider and prompt.
-2. Enter the full OpenAI-compatible **Chat completions URL** (e.g. `https://example.invalid/v1/chat/completions`), **Provider model**, and optional **Provider API key**. Set **Reasoning effort** if supported by your model. **Provider default** omits `reasoning_effort`; **Low**, **Medium**, **High**, **Extra High** and **Maximum** send `low`, `medium`, `high`, `xhigh` and `max` respectively. Not all models accept or honor this setting. **Test Connection** checks unsaved form values, including effort, using synthetic text rather than spells.
-3. Check **Process spells in this browser**. Use one active browser/tab per GM.
-4. Choose **Spell summary visibility** for the world: **GM Only** (default) or **GM and Players**.
-5. Click **Save Changes**.
+For AI generation, enter the full OpenAI-compatible **Chat completions URL** (for example, `https://example.invalid/v1/chat/completions`), model and optional API key. Use HTTPS or HTTP loopback, no redirects. The provider must allow browser CORS from your Foundry origin. **Test Connection** uses unsaved local form values and synthetic input, not spells; it may incur provider charges.
 
-Foundry automatically selects an eligible, ready GM using `getDesignatedUser` (role, then internal ID). There is no separate selection to manage. If that GM disconnects, another eligible GM can process future casts. Cache contents and in-flight requests do not transfer on failover. Other GMs can see summaries, but only the processing GM manages the cache and sees **Reprocess spell** and **Retry summary**.
+### Shared configuration
 
-### Generate summaries
+On a trusted Linux host with Docker Compose and Tailscale, follow [TAILNET.md](server/TAILNET.md) to check existing services first. From the source checkout root, the cache-only startup command is `./server/start.sh https://foundry.example.com` (replace with the exact Foundry origin). For AI generation, supply the trusted provider origin(s) as a second argument. Use [Tailscale Serve](server/TAILNET.md#3-enable-tailnet-https-service-only) for automatic tailnet HTTPS without exposing the HTTP listener.
 
-- Open **Spell Cache** → **Process compendium** to summarize missing or changed spells from `pf2e.spells-srd`. Read the cost/privacy confirmation first. Cancel and rerun to resume or retry failures; HTTP 401/403 stops the run. **Reprocess all spells** deliberately requests even cached spells, replacing entries only on success. An interrupted force run can resume in the same page session with unchanged provider settings; after reload it starts over.
-- Cached summaries appear automatically when available. Optionally enable **Request AI results for new spells**, off by default. Only new, visible, uncached spell cards in the processing GM's session trigger automatic requests; history, rerenders and edits do not. Compendium and live requests (including retries) use saved reasoning effort.
-- The processing GM can click **Reprocess spell** on a visible spell card and confirm the extra provider cost, even when automatic requests are off. It bypasses just that spell's current cache key and makes one manual attempt using saved provider settings, including effort. It is not a bulk operation and does not edit the chat document. Pending actions show **Summarizing spell…**, **Reprocessing spell…**, or **Waiting for compendium processing…**; failures offer **Retry summary**, with the same confirmation and cost rules.
+Set **Cache and AI location** to **Shared server**. Enter **Shared server base URL** (absolute `https://…` or HTTP loopback, no trailing slash or `/v1` suffix) and **Shared server token (this browser only)**. Use the actual address reachable from the GM's browser, not a container hostname. HTTPS Foundry pages normally need HTTPS service access to avoid mixed-content restrictions. Set the exact Foundry page origin on the service for CORS. If prompted, allow browser local/private network access for that trusted Foundry origin. Use **Test shared connection** and **Save Changes**.
 
-**Summary prompt** shows the built-in prompt read-only by default. Check **Override default prompt** to edit a copy; saving pins the copy even if unchanged. Fixed output safeguards still apply. **Reset to default** or unchecking the override previews the built-in prompt; rechecking before saving restores the draft. Saving while unchecked discards the override and follows future defaults. Cancel or close to discard pending changes. Saving settings alone makes no paid requests.
+Both the admin token and optional use-only token must be at least 32 characters long. The admin token permits provider configuration, testing and cache imports. The use-only token generated by default also permits starting billable jobs and retrying them, without administrative access. Give either token only to trusted GMs. With an admin token saved, reopen settings, expand **Shared server AI configuration**, and select **Load server settings**. Enter the full **Chat completions URL** on an origin allowed by `CLARITY_PROVIDER_ORIGINS`, **Model**, optional key and job limits. Select **Save server settings** before **Test saved server provider** (uses synthetic input and may incur charges). The service exposes whether a provider key is saved, never its value. Settings apply to the entire shared server, including all connected campaigns. Local provider credentials are never sent to the shared service. A service/network error does not trigger paid local fallback.
 
-## Cache and sharing
+### Model, prompt and controls
 
-The summary-only cache remains in the processing browser's IndexedDB, shared across worlds on the same Foundry origin. It is not a world-wide cache. A change of processing GM or browser may produce different available summaries. Export/import is still useful for backups and transferring cached results between processing browsers.
+Both modes offer provider reasoning effort if the model supports it. Provider default omits `reasoning_effort`; Low, Medium, High, Extra High and Maximum send `low`, `medium`, `high`, `xhigh` and `max`. Not all models honor this setting.
 
-Fingerprints introduced in 0.4.0 include the spell source, effective prompt, provider model and reasoning effort. **Matching 0.4.0 and 0.4.1 entries work unchanged in 0.5.0; no manual clearing or reprocessing is required.** Entries from before 0.4.0 do not match. Changing a fingerprint input requires a matching entry; new requests can incur costs. A model alias cannot distinguish changes in upstream model routing. Switching back to matching settings can reuse results.
+The summary prompt follows the built-in default unless explicitly overridden. Local prompt overrides can be edited or reset to the built-in prompt; an empty shared override uses the service default. Fixed output safeguards still apply, even with custom prompts. Saving settings, scanning the compendium, checking cache availability and reading summaries do not make paid requests.
 
-Browsers may evict storage. Export a backup before clearing storage or changing browsers/origins. Import trusted v3 JSON files only; imports merge missing entries but do not make old fingerprints match. **Clear cache** removes all stored summaries for the browser/origin after confirmation; regenerating may incur costs. Exports contain no API keys or settings, but may include homebrew rules. Reopen or rerender cards to see updated cached results.
+## Generate summaries and manage jobs
 
-Other clients request read-only, validated, structured summaries for visible, eligible public spell cards using targeted Foundry User queries, and receive only matching summaries. The module does not redistribute whispers. The module does not rewrite chat history or broadcast the cache or API keys. Retrieving cached summaries for existing chat cards requires Foundry's **Query User** permission and never starts paid processing for chat history. If no matching summary is available, the original remains visible.
+- Existing cached summaries appear when available, even with AI disabled. **Request AI results for new spells** is off by default. Turning it on opts in to automatic provider requests for new visible uncached spell cards, not history, rerenders or edits. Disable it to stop initiating automatic requests.
+- On an eligible spell card the processing GM can use **Reprocess spell** to deliberately bypass the current cache entry, or **Retry summary** after a failure. Confirm provider cost first. These actions do not require automatic requests to be on and do not edit chat documents.
+- Open **Spell Cache** using **Open Spell Cache**. Choose **Scan missing spells** or **Scan all (include cached)** for the spell compendium (`pf2e.spells-srd`). Review totals, skipped and pending spells. Set the maximum (default 25; explicitly enter 0 for all pending, up to 5,000), then select **Start job**. Alternatively, **Run sample** processes up to 25 spells for a rough cost/time projection. Both buttons show the selected count and **may cost money**; after scanning all, they also show **(overwrite cached)**. Only valid results replace cached summaries. Review the confirmation before submitting.
+- **Recent jobs** shows progress, pending/skipped/failed/completed/uncertain counts, elapsed time, estimated remaining time when available, reported usage and estimated cost. A model-original result counts as completed; in-flight requests count as pending. Select a job and use **Refresh jobs**, **Pause**, **Resume**, **Cancel job** or **Retry failures** as appropriate. Cancelling cannot retract a request already sent. Never assume an unknown outcome or missing usage means no charge. Retrying may charge again. For ambiguous shared results, check **Recent jobs** rather than retrying the spell card. Retrying an unconfirmed compendium submission checks or resubmits the same job ID, not its existing paid requests.
+- Closing the Spell Cache window is safe; jobs continue. Shared jobs continue after Foundry closes. Local jobs need the Foundry tab open; after reopening Foundry, explicitly resume paused jobs and review uncertain items before retrying. Check recent progress before submitting again.
 
-## Privacy, safety and costs
+### Limits and cost
 
-- Only the processing GM's browser sends spells to the provider. The provider receives normalized spell description text (including homebrew), source sections, indexed control placeholders, prompt, model, optional reasoning effort and authorization. No chat history, roll results, player/actor identifiers or GM-only description field is sent. Provider retention and charges vary; cancelling cannot undo a request already sent.
-- Use HTTPS or HTTP loopback. Redirects are rejected; the provider must allow browser CORS from the Foundry origin. **Process spells in this browser** and provider settings (URL, model, effort and prompt) are browser-local client settings, not private per-world user settings; never put secrets in them. The API key is bound separately as described below.
-- The optional API key is masked on entry but stored in plain browser localStorage per Foundry origin, world, GM and exact endpoint. It is never filled back into the field, stored in Foundry settings, exported or logged. Blank retains the saved key for an unchanged URL; enter a replacement or check **Clear saved API key on save**. Editing the URL clears an unsaved key and never sends the saved key to a different endpoint. This is not a secure vault: same-origin scripts or anyone with access to the browser profile may read it. Use restricted keys, trusted modules and a private browser profile.
-- **Request timeout (seconds)** defaults to 60 (5–180); **Concurrent requests** defaults to 2 (1–4). **Retry new spell requests once** is enabled by default and may incur an extra charge for transient failures or invalid output on automatic live requests only. Bulk processing, Test Connection and manual single-spell reprocessing do not automatically retry.
-- **Debug logging** is opt-in. Logs include safe request categories, status, attempt elapsed time, sanitized spell/model labels, requested effort and cache render outcomes distinct from provider success. They exclude spell source text, credentials, endpoints and raw errors.
-- Generated output is checked against source section identities, structure and control placeholders. Controls must remain within their original sections. Invalid controls may trigger the existing bounded live corrective retry. Imported entries are validated before storage and against the spell on use. The module renders its own markup and reuses matching original controls, never model HTML. Source fallback does not bypass validation; invalid output, ambiguous mappings or incompatible enriched markup can leave the original visible. The model may also return an original-only result. Ambiguous linked comparison sections are kept verbatim rather than condensed at the expense of meaning; named choices can expand individually or together. Cards with little benefit from summarization may retain the original. Validation does not guarantee rules accuracy.
-- Use one active browser/tab per GM to reduce duplicate requests. Automatic selection and failover do not guarantee exactly-once processing; clock skew or delayed rendering can prevent automatic requests. Sharing restrictions are not a guarantee of perfect privacy. Compatibility with custom chat markup is not guaranteed. This public test prerelease has not been verified in a live Foundry deployment.
+Provider controls are local client settings for the local backend, shared administrative settings for the shared backend. Check them before submitting jobs:
 
-## Local checks and build
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| Request timeout | 60 seconds | Per-request timeout (local range 5–180 seconds) |
+| Concurrent requests | 2 | Parallel requests (local range 1–4) |
+| Retry once | On | Bounded retry of eligible failures; may charge again |
+| RPM | 0 (off) | Requests per minute |
+| Max tokens | 0 (off) | Job token budget |
+| Max cost | 0 (off) | Job estimated cost budget (USD) |
+| Input price / output price | 0 | USD per million tokens, separately |
+| Max minutes | 0 (off) | Job elapsed time budget |
+
+Token and cost estimates depend on provider-reported usage and configured prices, not actual billing. Cost caps require both input and output prices to be greater than zero. Caps apply per job and are not hard spending limits: even one request may exceed them. Use provider-side limits and restricted keys too. Shared submissions are limited to 5,000 items and 32 MiB per request.
+
+## Cache sharing and migration
+
+- **v4** cache entries contain a content fingerprint and structured summary. The `s4:` fingerprint is SHA-256 of UTF-8 `JSON.stringify(["spell", raw description])`. Shared mode, compendium jobs and v4 hashing require a secure browser context (HTTPS or loopback HTTP) with Web Crypto SHA-256 support. Prompt, model, reasoning effort and provider changes no longer invalidate a matching spell; use deliberate reprocessing to update its summary. Changing the raw description produces a new fingerprint.
+- Local IndexedDB is browser/origin storage, shared across worlds on that origin, not across browsers. Shared mode uses the service's persistent cache; a separately stored URL-scoped browser mirror can provide cached summaries during a network outage. Service authentication or other HTTP errors are not treated as confirmed cache misses. There is no paid-provider fallback to local mode.
+- Existing local v3 (`s3:`) entries may migrate on use when the legacy fingerprint matches the spell and legacy configuration and the summary validates. The old fingerprint depended on effective prompt, model and reasoning effort. Keep the old settings initially if you want to reuse those summaries. V3 exports cannot be directly used as v4 shared imports; there is no general hash conversion without the matching source. Not every old entry can migrate. Keep backups; regenerate only if desired.
+- Use **Export local JSON** or **Export shared JSON** for v4 summary backups (`{ "version": 4, "entries": [...] }`). Use **Import locally (v3 or v4)**, **Import to shared (v4)** or **Copy local cache to shared** to merge missing entries without overwriting existing entries. Shared import/copy requires an admin token; copy retains the local cache. Local **Clear local cache** removes summaries from that browser/origin after confirmation; shared mode has no global clear action. Cache export is not a backup of provider settings or jobs. See [sensitive volume backup and recovery](server/README.md#data-backups-and-upgrades).
+- Other clients receive validated summaries via targeted Foundry User queries for eligible cards, requiring the Foundry **Query User** permission. Whispers and blind cards are not redistributed. If an item cannot be resolved, no suitable GM is available or a valid summary cannot be obtained, the original remains visible. Cache-only reads of chat history do not initiate generation.
+
+## Privacy and safety
+
+- Spell sources (including homebrew) may be sensitive. Generation uses spell description sections, context and indexed semantic control placeholders, not raw card HTML, chat history, roll results, player/actor identifiers or GM-only description fields. Shared mode sends job spell names and these sections/context to the trusted service. Provider requests include the prompt, model, optional effort and authorization. Review service/provider retention and billing before submission.
+- Local keys and shared tokens are write-only in the module UI, stored separately from normal client settings and not exported. Browser localStorage is not a secure vault: same-origin scripts and anyone with browser profile access may read it. Credentials are bound to the exact endpoint; changing it does not forward the old credential. Leaving a key/token blank preserves the saved credential for the same endpoint; replace or explicitly clear it as needed. Shared provider credentials remain on the service and are never returned by its API.
+- Use HTTPS (HTTP loopback only for browser endpoints), trusted modules and a private browser profile. Redirects are rejected. Keep local and shared credentials separate. Cache exports can contain homebrew rules even though they contain no credentials.
+- Output is checked for source section identities, structure and control placeholders, with controls confined to their original sections. Rendering uses module markup and matching original controls, not model HTML. Ambiguous or invalid output and incompatible chat markup can leave original text visible. Model-original results are valid; validation does not guarantee rules accuracy.
+- Opt-in debug logging uses safe diagnostic information, not spell source, credentials or raw provider errors. Do not publish sensitive local logs or deployment configuration. Sharing restrictions do not guarantee perfect privacy; browser storage can be evicted. Back up before clearing storage or changing browsers/origins.
+
+## Local checks and module build
 
 Use Node.js 22+ and Python 3.10+; no `npm install` needed.
 
 ```sh
 npm test
-python3 tools/build.py --version 0.5.0
+python3 tools/build.py --version 0.6.0
 ```
 
-The build runs syntax checks and Node standard library tests, validates manifest/version metadata and writes a deterministic `dist/module.zip` matching `dist/module.json`. The ZIP contains only explicitly allowed runtime files, with the manifest at its root. If Chromium is already installed, `node tests/browser-check.mjs` additionally checks DOM/IndexedDB behavior in a disposable browser profile (set `CHROMIUM` if needed).
+The build runs local module checks and packages only the explicit module runtime allowlist. If Chromium is already installed, `node tests/browser-check.mjs` additionally checks DOM, IndexedDB and job behavior in a disposable browser profile (set `CHROMIUM` if needed). The optional Go service is built separately from `server/`.
 
 ## Publish test release (maintainer only)
 
-Publication requires separate explicit authorization and authenticated `gh`. Increment the numeric version beyond **all** previous GitHub version tags, including prereleases. Keep versions in `module.json`, `package.json` and the tagged download URL in sync. Test/build, review and commit on the release staging branch, and push the commit without advancing `main`. From a clean staging checkout:
+Publication requires separate explicit authorization and authenticated `gh`. Increment the numeric version beyond all previous GitHub version tags, including prereleases. Keep `module.json`, `package.json` and tagged download URL in sync. Test/build, review the commit on a release staging branch and push without advancing `main`. From a clean staging checkout:
 
 ```sh
-bash tools/release.sh --publish 0.5.0
+bash tools/release.sh --publish 0.6.0
 ```
 
-The script rebuilds, checks every remote tag page, creates the exact checkout commit's tag and publishes a GitHub prerelease with both manifest and ZIP assets in `tcabanski/pf2e-chat-card-clarity`. Keep previous tags when renaming the repository. Verify both assets before advancing `main`. If publication fails, leave `main` unchanged and inspect the draft/release instead of overwriting a published version.
+The script rebuilds, checks remote tags, creates a tag for the exact checkout commit and publishes a GitHub prerelease with the manifest and module ZIP in `tcabanski/pf2e-chat-card-clarity`. Retain earlier tags when renaming the repository. Verify both assets before advancing `main`; if publication fails, inspect the draft/release rather than overwriting a published version.

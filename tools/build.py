@@ -17,6 +17,8 @@ FILES = (
     'scripts/summary.js',
     'scripts/storage.js',
     'scripts/provider.js',
+    'scripts/remote.js',
+    'scripts/jobs.js',
     'scripts/menu.js',
     'styles/highlighter.css',
     'templates/cache-menu.hbs',

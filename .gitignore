@@ -1,3 +1,11 @@
 dist/
 __pycache__/
 *.pyc
+.env
+.env.*
+server/.chat-card-clarity.env
+server/data/
+server/tls/
+*.pem
+*.key
+*.crt

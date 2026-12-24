@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ID, RequestQueue, isNewMessage, isDesignatedGM, processingGM, initSharing, startSharing, refreshSharing, saveProviderKey, hasProviderKey, testProviderConnection, processCompendium, clearCache, saveImport, summaryPrompt, summaryPromptOverride } from '../scripts/runtime.js';
+import { ID, RequestQueue, isNewMessage, isDesignatedGM, processingGM, initSharing, startSharing, refreshSharing, saveProviderKey, hasProviderKey, testProviderConnection, processCompendium, clearCache, saveImport, summaryPrompt, summaryPromptOverride, canGenerate, localConfig } from '../scripts/runtime.js';
 
 function deferred() {
   let resolve;
@@ -179,13 +179,19 @@ test('test connection uses current values, never sends a saved key to a differen
   assert.equal(debug.mock.calls.length, 1);
   assert.equal(debug.mock.calls[0].arguments[1].category, 'effort');
   assert.doesNotMatch(JSON.stringify(debug.mock.calls[0].arguments), /synthetic-key|private detail|example.invalid/);
-  for (const [processHere, model] of [[false, 'synthetic'], [true, '']]) {
-    Object.assign(settings, { processHere, model });
-    await elect(false);
-    await assert.rejects(processCompendium(), /elected processing GM/);
-    await assert.rejects(clearCache(), /elected processing GM/);
-    await assert.rejects(saveImport({ version: 3, entries: [] }), /elected processing GM/);
-  }
+  settings.processHere = false;
+  await elect(false);
+  await assert.rejects(processCompendium(), /elected processing GM/);
+  await assert.rejects(clearCache(), /elected processing GM/);
+  await assert.rejects(saveImport({ version: 4, entries: [] }), /elected processing GM/);
+  Object.assign(settings, { processHere: true, model: '' });
+  await elect(true);
+  assert.equal(canGenerate(), false);
+  await assert.rejects(processCompendium(), error => error.category === 'config');
+  settings.backend = 'shared';
+  assert.equal(canGenerate(), true);
+  assert.throws(localConfig, error => error.category === 'config');
+  settings.backend = 'local';
   Object.assign(settings, { processHere: true, model: 'synthetic' });
   await elect(true);
   game.user.isGM = false;
@@ -197,11 +203,13 @@ test('test connection uses current values, never sends a saved key to a differen
     return getSetting(_, name);
   };
   assert.equal(hasProviderKey(url), false);
+  assert.equal(canGenerate(), false);
+  assert.throws(localConfig, /Only GMs/);
   await assert.rejects(testProviderConnection(url, 'model', 'synthetic-new'), /Only GMs/);
   assert.equal(reads.mock.calls.length, 0);
   await assert.rejects(processCompendium(), /elected processing GM/);
   await assert.rejects(clearCache(), /elected processing GM/);
-  await assert.rejects(saveImport({ version: 3, entries: [] }), /elected processing GM/);
+  await assert.rejects(saveImport({ version: 4, entries: [] }), /elected processing GM/);
   assert.equal(calls.length, 6);
   assert.equal(debug.mock.calls.length, 1, 'unauthorized actions do not log');
 });
