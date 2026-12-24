@@ -1,7 +1,7 @@
 import { ID, summaryPromptOverride, hasProviderKey, saveProviderKey, testProviderConnection } from './runtime.js';
 import { DEFAULT_SUMMARY_PROMPT } from './summary.js';
 import { REASONING_EFFORTS, safeReason, validateProviderKey, validateProviderUrl } from './provider.js';
-import { hasToken, service, shared } from './remote.js';
+import { hasToken, service, shared, scheduleSharedSync } from './remote.js';
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 const setting = key => game.settings.get(ID, key);
@@ -254,6 +254,7 @@ class AIConfig extends HandlebarsApplicationMixin(ApplicationV2) {
           if (!current()) return obsolete();
           hasKey = saved.hasKey === true;
           populate(project(saved));
+          scheduleSharedSync();
         } else {
           if (!matches(local())) { admin = false; return obsolete(); }
           for (const [name, value] of Object.entries(values)) {

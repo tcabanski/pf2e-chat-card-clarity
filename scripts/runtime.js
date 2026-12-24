@@ -1,8 +1,8 @@
 import { clearSummary, clearSummaries, showSummary, validateSummary, DEFAULT_SUMMARY_PROMPT } from './summary.js';
-import { createSharing } from './sharing.js';
+import { createSharing, publicSpellSource } from './sharing.js';
 import { spellContent } from './content.js';
 import { SpellCache } from './storage.js';
-import { shared, remoteGet, remoteGenerate } from './remote.js';
+import { shared, remoteGet, remoteGenerate, remoteStatus, sharedProviderReady, scheduleSharedSync, startSharedSync, invalidateSharedAccess } from './remote.js';
 import { requestSummary, validateProviderConfig, validateProviderUrl, validateProviderKey, ProviderAuthError, ProviderError, safeReason, timeoutSeconds, REASONING_EFFORTS } from './provider.js';
 
 export const ID = 'pf2e-chat-card-clarity';
@@ -34,9 +34,37 @@ export function onSummaryPromptChange() {
   if (summaryStyle() !== previous) onDesignationChange();
 }
 let session = new AbortController();
-const sharing = createSharing({ eligible, changed: onDesignationChange, lookup, receive });
+const sharing = createSharing({ eligible, changed: onDesignationChange, lookup, receive, revoked: revokeCards });
 export function initSharing() { sharing.init(); }
-export function startSharing() { sharing.start(); }
+let watchingSync = false;
+export function startSharing() {
+  sharing.start();
+  if (globalThis.document && !watchingSync) {
+    watchingSync = true;
+    startSharedSync(isDesignatedGM);
+    document.addEventListener('psh-shared-token-change', () => { if (shared()) onDesignationChange(); });
+    globalThis.addEventListener?.('storage', event => {
+      if (shared() && (event.key === null || event.key.startsWith(`${ID}.serviceToken.`))) onDesignationChange();
+    });
+    document.addEventListener('psh-shared-access-change', () => {
+      if (!shared()) return;
+      resetCards(false);
+    });
+    let ready = false;
+    document.addEventListener('psh-shared-sync', () => {
+      const previous = ready;
+      ready = shared() && isDesignatedGM() && canGenerate();
+      if (!ready && previous) refreshActions();
+      if (ready && !previous) {
+        for (const ref of cards) {
+          const root = ref.deref(), message = root && tracked.get(root), section = root?.querySelector(CARD);
+          if (!section || !visibleSpell(message) || !paintable(section) || !packSource(message.item) || buttons.get(section)?.button.parentElement) continue;
+          onRenderMessage(message, root, true);
+        }
+      }
+    });
+  }
+}
 export function processingGM() { return sharing.processor() ?? null; }
 export function isDesignatedGM() {
   return Boolean(game.user?.isGM && setting('processHere') === true && processingGM()?.id === game.user.id);
@@ -88,6 +116,12 @@ export async function testProviderConnection(url, model, value, clear = false, r
 export function onDesignationChange() {
   session.abort();
   session = new AbortController();
+  invalidateSharedAccess();
+  resetCards(true);
+  queueMicrotask(scheduleSharedSync);
+}
+function resetCards(refresh) {
+  sharing.invalidate();
   recent.clear();
   failedHashes.clear();
   refreshActions(true);
@@ -95,7 +129,7 @@ export function onDesignationChange() {
   clearSummaries();
   rendered.clear();
   sharedRequests.clear();
-  refreshCards(true);
+  if (refresh) refreshCards(true);
 }
 const model = () => String(setting('model') ?? '').trim();
 const effort = () => String(setting('reasoningEffort') ?? '').trim();
@@ -117,7 +151,8 @@ export function localConfig() {
 export function canGenerate() {
   if (!game.user?.isGM) return false;
   try {
-    if (!shared()) validateProviderConfig(localConfig());
+    if (shared()) return sharedProviderReady();
+    validateProviderConfig(localConfig());
     return true;
   } catch { return false; }
 }
@@ -239,6 +274,8 @@ function obtain(content, config, { force = false, signal, liveCheck, contentChec
         if (hit !== null) return hit;
       }
       try {
+        if (!(await remoteStatus(signal)).ready) throw new ProviderError('config');
+        await check();
         const summary = await remoteGenerate(content, { force, signal, name: remoteName });
         await check();
         failedHashes.delete(content.hash);
@@ -257,7 +294,9 @@ function obtain(content, config, { force = false, signal, liveCheck, contentChec
       try {
         summary = await requestSummary(content, await check(), signal);
       } catch (error) {
-        if (!liveCheck || signal.aborted || !isDesignatedGM() || setting('retryOnce') === false || !(error instanceof ProviderError) || !error.retryable || error.retryAfter > 2000) throw error;
+        // A transport timeout, 5xx or lost response can already have been billed.
+      if (!liveCheck || signal.aborted || !isDesignatedGM() || setting('retryOnce') !== true || !(error instanceof ProviderError)
+        || !['rate', 'placeholders'].includes(error.category) || error.retryAfter > 2000) throw error;
         await backoff(Math.max(250, error.retryAfter), signal);
         const current = await check();
         if (setting('retryOnce') === false) throw error;
@@ -500,11 +539,8 @@ function packSource(item) {
 async function publicPackSpell(currentMessage, valid, section) {
   const message = currentMessage(), source = sourceOf(message), id = packSource(message?.item);
   const allowed = () => valid() && publicSpell(currentMessage()) && sourceOf(currentMessage()) === source
-    && packSource(currentMessage()?.item) === id && (!section || (paintable(section) && !section.closest(SECRET) && !section.querySelector(SECRET)));
-  if (!id || typeof source !== 'string' || !allowed()) return null;
-  const template = document.createElement('template');
-  template.innerHTML = source;
-  if (template.content.querySelector(SECRET)) return null;
+    && packSource(currentMessage()?.item) === id && (!section || sharedPaintable(section));
+  if (!id || !allowed() || !publicSpellSource(source)) return null;
   try {
     const item = await game.packs.get(packId)?.getDocument(id);
     return allowed() && item?.type === 'spell' && item.system?.description?.value === source ? { name: item.name || 'Spell' } : null;
@@ -557,10 +593,17 @@ function connectedCard(section) { return section?.isConnected && visiblyPaintabl
 function sharedPaintable(section) {
   return visiblyPaintable(section) && !section.closest(SECRET) && !section.querySelector(SECRET);
 }
-async function receive(id, payload) {
+function revokeCards(sender) {
+  sharedRequests.clear();
+  for (const ref of cards) {
+    const section = ref.deref()?.querySelector(CARD);
+    if (section && painted.get(section)?.sender === sender) { clearSummary(section); painted.delete(section); }
+  }
+}
+async function receive(id, payload, sender, permitted = () => true) {
   try {
     const shared = await sharedContent(id, mayReceive);
-    if (!shared || !shared.valid()) return null;
+    if (!shared || !shared.valid() || !permitted()) return null;
     const { content } = shared;
     if (payload === undefined) return content.hash;
     if (payload?.sourceHash !== content.hash) return null;
@@ -570,12 +613,12 @@ async function receive(id, payload) {
       if (!root) { cards.delete(ref); continue; }
       if (tracked.get(root)?.id !== id || (root.dataset.messageId && root.dataset.messageId !== id)) continue;
       const section = root.querySelector(CARD);
-      if (!shared.valid() || !sharedPaintable(section)) continue;
+      if (!shared.valid() || !permitted() || !sharedPaintable(section)) continue;
       const previous = painted.get(section);
-      if (previous?.content.hash === content.hash && JSON.stringify(previous.summary) === JSON.stringify(payload.summary)) continue;
+      if (previous?.sender === sender && previous?.content.hash === content.hash && JSON.stringify(previous.summary) === JSON.stringify(payload.summary)) continue;
       const original = section.querySelector('.psh-summary-toggle')?.textContent === 'Show summary';
       try {
-        paint(section, content, payload.summary);
+        paint(section, content, payload.summary, sender);
         if (original) section.querySelector('.psh-summary-toggle')?.click();
       } catch { painted.delete(section); clearSummary(section); }
     }
@@ -596,7 +639,7 @@ async function requestShared(id, root, section, token) {
       const other = ref.deref();
       if (!other || other === root || tracked.get(other)?.id !== id) continue;
       const previous = painted.get(other.querySelector(CARD));
-      if (previous?.content.hash === hash) { paint(section, shared.content, previous.summary); return; }
+      if (previous?.content.hash === hash) { paint(section, shared.content, previous.summary, previous.sender); return; }
     }
     const key = JSON.stringify([id, hash]);
     const now = Date.now();
@@ -607,9 +650,9 @@ async function requestShared(id, root, section, token) {
     await sharing.request(id, hash);
   } catch { /* Original remains usable. */ }
 }
-function paint(section, content, summary) {
+function paint(section, content, summary, sender) {
   const status = showSummary(section, content, summary);
-  painted.set(section, { content, summary, signal: session.signal });
+  painted.set(section, { content, summary, sender, signal: session.signal });
   return status;
 }
 function reprocessButton(message, root, section) {
@@ -673,7 +716,7 @@ function reprocessButton(message, root, section) {
       updateAction(state);
       if (!await foundry.applications.api.DialogV2.confirm({
         window: { title: 'Reprocess spell?' },
-        content: '<p>Send this spell description to the configured AI provider again? This may cost money and replace its cached summary.</p>',
+        content: '<p>Send this spell description to the configured AI provider again? The request and any configured retries may cost money. A successful result replaces the saved summary.</p>',
         modal: true, rejectClose: false,
         yes: { label: 'Reprocess spell', default: false }, no: { label: 'Cancel', default: true }
       })) return;
@@ -692,6 +735,7 @@ function reprocessButton(message, root, section) {
       if (live) { live.attempted = true; live.request = undefined; }
       previous = painted.get(section);
       showingOriginal = section.querySelector('.psh-summary-toggle')?.textContent === 'Show summary';
+      if (config.remote && !(await remoteStatus(signal)).ready) throw new ProviderError('config');
       const remote = await check();
       stage = 'provider-failure';
       const summary = config.remote
@@ -724,7 +768,9 @@ function reprocessButton(message, root, section) {
       if (stage === 'provider-failure' && providerFailed(error) && !signal.aborted && valid()) failedHashes.add(content.hash);
       const status = error instanceof ProviderError ? failureStatus(error) : stage;
       outcome(diagnosticItem, config, 'refresh', status);
-      feedback(status === 'stale' ? 'Spell or settings changed. Try again.' : `Could not refresh spell. ${safeReason(error, stage === 'cache-failure' ? 'cache' : stage === 'render-failure' ? 'render' : 'config')} Previous rules retained.`, true);
+      const recover = config?.remote && stage === 'provider-failure' && ['network', 'timeout', 'server', 'structure'].includes(error?.category)
+        ? ' Check the job in Spell Cache before trying again; the provider may already have accepted it.' : '';
+      feedback(status === 'stale' ? 'Spell or settings changed. Try again.' : `Could not refresh spell. ${safeReason(error, stage === 'cache-failure' ? 'cache' : stage === 'render-failure' ? 'render' : 'config')} Previous rules retained.${recover}`, true);
     } finally {
       if (locked) manual = false;
       confirming = false;
@@ -835,7 +881,7 @@ export function onRenderMessage(message, root, cacheOnly = false) {
       if (!valid() || !paintable(section)) { finish('stale'); return; }
       if (!live.attempted) {
         live.attempted = true;
-        if (summary === null && canGenerate() && (!backend.remote || remote) && !localBatch && batchRevision === live.batchRevision && !maintenance && !forceBulk && !manual && live.autoRequest && setting('autoRequest')) {
+        if (summary === null && canGenerate() && (!backend.remote || remote) && !localBatch && batchRevision === live.batchRevision && !maintenance && !forceBulk && !manual && !failedHashes.has(content.hash) && live.autoRequest && setting('autoRequest')) {
           live.request = Promise.resolve().then(() => {
             let config;
             if (!backendValid() || !canGenerate()) throw new ProviderError('cancelled');

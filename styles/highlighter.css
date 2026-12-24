@@ -75,8 +75,14 @@
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 4px 8px;
 }
-.psh-cache-content .psh-counts dd { margin: 0; text-align: end; }
-.psh-cache-content [data-failures] { max-height: 12rem; overflow-y: auto; }
+.psh-cache-content .psh-counts dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; }
+.psh-cache-content :is([data-failures], .psh-activity) { max-height: 12rem; overflow: auto; }
+.psh-cache-content .psh-actions { flex-wrap: wrap; }
+.psh-cache-content .psh-actions > button { flex: 1 1 8rem; }
+.psh-cache-content details > summary { display: list-item; list-style: revert; cursor: pointer; }
+.psh-cache-content details > summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.psh-cache-content .psh-cache-status > p { margin: 4px 0; }
+.psh-cache-content .psh-cache-status > dl { margin: 0 0 8px; }
 
 :is(.psh-cache-content, .psh-ai-config) [hidden], .psh-setting[hidden], [data-psh-scope][hidden] {
   display: none !important;

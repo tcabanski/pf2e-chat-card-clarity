@@ -62,7 +62,9 @@ test('cache is lazy, persistent, minimal, source-bound and merges imports atomic
   globalThis.indexedDB = memoryIDB();
   t.after(() => { if (original === undefined) delete globalThis.indexedDB; else globalThis.indexedDB = original; });
   assert.equal(await lazy.get(hash(1), sections), null);
+  const initial = lazy.inventoryRevision;
   await lazy.put(hash(1), sections, value);
+  assert.ok(lazy.inventoryRevision > initial);
   assert.deepEqual(await new SpellCache().get(hash(1), sections), value);
   assert.equal(await lazy.get(hash(1), [sections[0]]), null);
   assert.equal(await lazy.get(hash(1)), null);
@@ -90,6 +92,26 @@ test('cache is lazy, persistent, minimal, source-bound and merges imports atomic
   assert.equal(await lazy.count(), 0);
   assert.equal(await lazy.importData(exported), 1);
   assert.deepEqual(await lazy.get(hash(1), sections), value);
+});
+
+test('committed local writes and cross-tab notifications advance inventory, not reads or no-op imports', async t => {
+  const peers = [];
+  const originalIDB = globalThis.indexedDB, originalChannel = globalThis.BroadcastChannel;
+  globalThis.indexedDB = memoryIDB();
+  globalThis.BroadcastChannel = class {
+    constructor() { peers.push(this); }
+    postMessage() { for (const peer of peers) if (peer !== this) peer.onmessage(); }
+  };
+  t.after(() => { globalThis.indexedDB = originalIDB; globalThis.BroadcastChannel = originalChannel; });
+  const first = new SpellCache(), second = new SpellCache();
+  await second.count();
+  await first.put(hash(1), sections, value);
+  assert.ok(first.inventoryRevision > 0 && second.inventoryRevision > 0);
+  const revision = second.inventoryRevision;
+  assert.equal(await first.importData(await first.exportData()), 0);
+  assert.equal(second.inventoryRevision, revision);
+  await first.clear();
+  assert.ok(second.inventoryRevision > revision);
 });
 
 test('v3 migration validates matching source, preserves unmatched backups, and prefers v4', async t => {

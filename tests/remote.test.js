@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { shared, hasToken, saveToken, service, remoteGet, remoteGenerate, toItem } from '../scripts/remote.js';
+import { shared, hasToken, saveToken, service, remoteGet, remoteGenerate, toItem, invalidateSharedAccess, remoteStatus, sharedInventoryRevision } from '../scripts/remote.js';
 import { ProviderError, transport } from '../scripts/provider.js';
 
 const ID = 'pf2e-chat-card-clarity';
@@ -17,7 +17,9 @@ const summary = { sections: [{ id: 0, bullets: ['Use {{0}}.'] }] };
 const hit = () => Response.json({ hash: content.hash, summary });
 const miss = () => Response.json({ error: 'Cache entry not found' }, { status: 404 });
 const category = expected => error => error instanceof ProviderError && error.category === expected && !/synthetic-service-token|private-detail|provider-key/.test(error.message);
+const clearReceipt = rows => { for (const key of rows.keys()) if (key.includes('.receipt.')) rows.delete(key); };
 function setup(t) {
+  invalidateSharedAccess();
   const settings = { backend: 'shared', serviceUrl: base + '/' };
   const game = { user: { id: 'gm', isGM: true }, world: { id: 'world' }, settings: { get: (id, key) => { assert.equal(id, ID); return settings[key]; } } };
   const rows = new Map([[`${ID}.apiKey.${JSON.stringify(['world', 'gm'])}`, JSON.stringify({ url: base, key: 'provider-key' })]]);
@@ -31,6 +33,28 @@ function setup(t) {
   const fetch = t.mock.method(globalThis, 'fetch', (...args) => respond(...args));
   return { game, settings, rows, fetch, respond: fn => { respond = fn; } };
 }
+
+test('status exposes only a safe readiness code and invalidates inventory on observed cache writes', async t => {
+  const { respond } = setup(t);
+  saveToken(base, token);
+  let total = 10, added = 0, providerReason = 'private-detail';
+  respond(async url => url.endsWith('/v1/import') ? Response.json({ added })
+    : Response.json({ ready: false, admin: false, total, providerReason }));
+  const initial = sharedInventoryRevision();
+  assert.equal((await remoteStatus()).providerReason, 'unknown');
+  providerReason = 'prices';
+  assert.equal((await remoteStatus()).providerReason, 'prices');
+  assert.equal(sharedInventoryRevision(), initial, 'readiness alone is not inventory');
+  total++;
+  await remoteStatus();
+  const afterStatus = sharedInventoryRevision();
+  assert.ok(afterStatus > initial);
+  await service('/v1/import', { method: 'POST', body: {} });
+  assert.equal(sharedInventoryRevision(), afterStatus);
+  added = 1;
+  await service('/v1/import', { method: 'POST', body: {} });
+  assert.ok(sharedInventoryRevision() > afterStatus);
+});
 
 test('GM token is isolated, exact normalized URL bound, draft requests explicit and never persisted', async t => {
   const { game, settings, rows, fetch, respond } = setup(t);
@@ -107,7 +131,7 @@ test('unsafe URL, paths, credentials, invalid requests and role changes fail clo
 });
 
 test('remote cache distinguishes confirmed miss, network mirror, and all other faults', async t => {
-  const { settings, fetch, respond, rows } = setup(t);
+  const { settings, fetch, respond } = setup(t);
   saveToken(base, token);
   const outage = async () => { throw new TypeError('private-detail'); };
   respond(outage);
@@ -118,8 +142,6 @@ test('remote cache distinguishes confirmed miss, network mirror, and all other f
     return hit();
   });
   assert.deepEqual(await remoteGet(content), summary);
-  assert.equal([...rows.keys()].filter(k => k.includes('.serviceMirror.')).length, 1);
-  assert.doesNotMatch([...rows.entries()].find(([k]) => k.includes('.serviceMirror.'))[1], /synthetic-service-token|private-source/);
   respond(outage);
   assert.deepEqual(await remoteGet(content), summary);
   await assert.rejects(remoteGet({ ...content, sections: [{ ...content.sections[0], text: 'No placeholders.' }] }), category('network'));
@@ -193,7 +215,7 @@ test('remote job sends semantic content only, polls one job and fetches matching
 });
 
 test('live job failures, invalid job shape, cancellation and post-job cache outage never generate locally', async t => {
-  const { respond, fetch } = setup(t);
+  const { respond, fetch, rows } = setup(t);
   saveToken(base, token);
   respond(hit);
   assert.deepEqual(await remoteGet(content), summary); // Existing mirror may not substitute for generated result.
@@ -213,11 +235,13 @@ test('live job failures, invalid job shape, cancellation and post-job cache outa
   });
   for (const [state, expected] of [['failed', 'server'], ['uncertain', 'server'], ['paused', 'server'], ['bad', 'structure'], ['completed', 'network'], ['missing', 'structure']]) {
     mode = state;
+    clearReceipt(rows); // Each iteration models an independent spell submission.
     const before = fetch.mock.callCount();
     await assert.rejects(remoteGenerate(content), category(expected));
     assert.equal(fetch.mock.callCount() - before, ['completed', 'missing'].includes(state) ? 2 : 1);
   }
   mode = 'running';
+  clearReceipt(rows);
   const controller = new AbortController();
   const pending = remoteGenerate(content, { signal: controller.signal });
   setTimeout(() => controller.abort('private-detail'), 10);
@@ -232,7 +256,7 @@ function singleJob({ id, kind, force }, state, counts = {}) {
 }
 
 test('force job skipped by another world only succeeds with a fresh validated cache entry', async t => {
-  const { respond, fetch } = setup(t);
+  const { respond, fetch, rows } = setup(t);
   saveToken(base, token);
   respond(hit);
   await remoteGet(content); // Mirror must not satisfy a generated result.
@@ -242,6 +266,7 @@ test('force job skipped by another world only succeeds with a fresh validated ca
     [() => Response.json({ hash: content.hash, summary: { sections: [] } }), 'structure'],
     [() => { throw new TypeError('private-detail'); }, 'network'],
   ]) {
+    clearReceipt(rows);
     const before = fetch.mock.callCount();
     respond(async (url, options) => {
       if (url === base + '/v1/jobs') {
@@ -278,6 +303,40 @@ test('paused during polling releases the live slot without retrying or controlli
   });
   await assert.rejects(remoteGenerate(content), category('server'));
   assert.equal(fetch.mock.callCount(), 2);
+});
+
+test('lost paid receipt is reconciled by ID after reload without another POST', async t => {
+  const { respond, rows } = setup(t);
+  saveToken(base, token);
+  let accepted, charges = 0;
+  respond(async (url, options) => {
+    if (url === `${base}/v1/jobs`) {
+      accepted = JSON.parse(options.body);
+      charges++;
+      throw new TypeError('Lost response');
+    }
+    if (url === `${base}/v1/jobs/${accepted.id}`) return singleJob(accepted, 'completed', { completed: 1 });
+    assert.equal(url, `${base}/v1/cache/${content.hash}`);
+    return hit();
+  });
+  await assert.rejects(remoteGenerate(content, { force: true }), category('network'));
+  assert.ok([...rows.keys()].some(key => key.includes('.receipt.')));
+  invalidateSharedAccess();
+  assert.deepEqual(await remoteGenerate(content, { force: true }), summary);
+  assert.equal(charges, 1);
+  assert.ok(![...rows.keys()].some(key => key.includes('.receipt.')));
+});
+
+test('legacy detection is authenticated, never uses health as readiness or reports unknown total as zero', async t => {
+  const { respond } = setup(t);
+  saveToken(base, token);
+  respond(async (url, options) => {
+    assert.equal(options.headers.Authorization, `Bearer ${token}`);
+    if (url === `${base}/v1/status`) return miss();
+    assert.equal(url, `${base}/v1/settings`);
+    return Response.json({ admin: false, hasKey: false, providerUrl: 'http://127.0.0.1:1234/chat/completions', model: 'fake' });
+  });
+  assert.deepEqual(await remoteStatus(), { admin: false, ready: true, providerReason: '', total: null, legacy: true });
 });
 
 test('overall polling timeout leaves the submitted server job running until explicit controls', async t => {
@@ -336,6 +395,7 @@ test('backend switch during submission, poll wait, poll response or final cache 
   const { settings, rows, fetch, respond } = setup(t);
   saveToken(base, token);
   for (const [phase, calls] of [['submit', 1], ['wait', 1], ['poll', 2], ['cache', 2]]) {
+    clearReceipt(rows);
     settings.backend = 'shared';
     const before = fetch.mock.callCount();
     let job;

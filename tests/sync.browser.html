@@ -1,0 +1,88 @@
+<!doctype html><meta charset="utf-8"><pre id="result">RUNNING</pre>
+<script type="module">
+import { invalidateSharedAccess, remoteGet, remoteStatus, saveToken, sharedSyncStatus, syncSharedCache } from '../scripts/remote.js';
+const assert = (ok, detail) => { if (!ok) throw new Error(detail); };
+const rejects = async (operation, category) => {
+  try { await operation; } catch (error) { assert(error.category === category, `expected ${category}, got ${error.category}`); return; }
+  throw new Error(`expected ${category} rejection`);
+};
+const settings = { backend: 'shared', serviceUrl: 'http://127.0.0.1:17701' };
+globalThis.game = { user: { isGM: true, id: 'sync-gm' }, world: { id: 'sync-test' }, settings: { get: (_, key) => settings[key] } };
+const token = 'synthetic-use-token-for-sync-check';
+const content = digit => ({ hash: `s4:${digit.repeat(64)}`, sections: [{ id: 0, text: 'Spells use actions.', kind: 'common', title: '' }] });
+const [warm, cold, added] = ['a', 'b', 'c'].map(content);
+const data = text => ({ sections: [{ id: 0, bullets: [text] }] });
+const row = (item, text) => ({ hash: item.hash, summary: text === null ? null : data(text) });
+const page = (cursor, entries = [], more = false, reset = false) => Response.json({ cursor, entries, more, reset, total: entries.length });
+const text = summary => summary?.sections[0].bullets[0];
+let service = 'online', cacheReads = 0, phases = [], feed, result = document.querySelector('#result');
+try {
+  saveToken(settings.serviceUrl, token);
+  globalThis.fetch = async (url, options) => {
+    assert(options.headers.Authorization === `Bearer ${token}`, 'every sync/read authenticates');
+    const path = new URL(url);
+    assert(path.origin === settings.serviceUrl, 'request uses selected service');
+    if (service === 'offline') throw new TypeError('Synthetic outage');
+    if (service === 'denied') return Response.json({ error: 'Denied.' }, { status: 401 });
+    if (path.pathname === '/v1/status') return Response.json({ admin: false, ready: false, total: 2 });
+    if (path.pathname === '/v1/changes') {
+      const cursor = path.searchParams.get('cursor') ?? '';
+      phases.push(cursor);
+      return feed(cursor);
+    }
+    assert(path.pathname.startsWith('/v1/cache/'), 'no export or provider call');
+    cacheReads++;
+    if (path.pathname.endsWith(cold.hash)) return Response.json(row(cold, 'Cold hit.'));
+    return Response.json({ error: 'Not found.' }, { status: 404 });
+  };
+  feed = cursor => { assert(!cursor, 'initial snapshot'); return page('start.1', [row(warm, 'Initial.')], false, true); };
+  await syncSharedCache();
+  assert((await remoteStatus()).ready === false, 'free use-only access without provider');
+  assert(text(await remoteGet(warm)) === 'Initial.' && text(await remoteGet(warm)) === 'Initial.' && cacheReads === 0, 'warm IDB and then memory read no HTTP');
+  const joined = await Promise.all([remoteGet(cold), remoteGet(cold), remoteGet(cold)]);
+  assert(joined.every(r => text(r) === 'Cold hit.') && cacheReads === 1, 'concurrent cold reads coalesce');
+  await remoteGet(cold);
+  assert(cacheReads === 1, 'cold result then warm');
+
+  feed = cursor => { assert(cursor === 'start.1', 'saved cursor'); return page('start.2', [row(warm, 'Replacement.'), row(cold, null)]); };
+  await syncSharedCache();
+  assert(text(await remoteGet(warm)) === 'Replacement.' && cacheReads === 1, 'same-hash replacement invalidates memory');
+  feed = cursor => {
+    if (cursor === 'start.2') return page('reset.1.a', [row(added, 'Staged.')], true, true);
+    assert(cursor === 'reset.1.a', 'staged cursor saved with first page');
+    throw new TypeError('Interrupted snapshot');
+  };
+  await rejects(syncSharedCache(), 'network');
+  service = 'offline';
+  await rejects(remoteGet(added), 'network');
+  invalidateSharedAccess(); // Reopen without allowing unconfirmed offline scope access.
+  await rejects(remoteGet(warm), 'network');
+  service = 'online';
+  feed = cursor => { assert(cursor === 'reset.1.a', 'resume interrupted snapshot after reopening'); return page('reset.1', [row(warm, 'Rebuilt.')]); };
+  await syncSharedCache();
+  const before = cacheReads;
+  assert(text(await remoteGet(added)) === 'Staged.' && text(await remoteGet(warm)) === 'Rebuilt.' && cacheReads === before, 'finished reset activates complete snapshot');
+  service = 'offline';
+  await rejects(syncSharedCache(), 'network');
+  assert(sharedSyncStatus().state === 'offline' && text(await remoteGet(warm)) === 'Rebuilt.', 'authenticated copy remains available offline');
+  service = 'denied';
+  await rejects(syncSharedCache(), 'auth');
+  service = 'offline';
+  await rejects(remoteGet(warm), 'network');
+  assert(sharedSyncStatus().state === 'denied', 'offline cannot bypass denial');
+  service = 'online';
+  feed = cursor => { assert(!cursor, 'denied context reauthorizes via reset'); return page('reset.2', [row(warm, 'Authorized.')], false, true); };
+  await syncSharedCache();
+  assert(text(await remoteGet(warm)) === 'Authorized.' && await remoteGet(added) === null, 'reset discards absent old entries');
+  settings.serviceUrl = 'http://127.0.0.1:17702';
+  saveToken(settings.serviceUrl, token);
+  feed = cursor => { assert(!cursor, 'server switch starts fresh cursor'); return page('other.1', [], false, true); };
+  await syncSharedCache();
+  assert(await remoteGet(warm) === null, 'different server has separate entries');
+  settings.backend = 'local';
+  const last = phases.length;
+  await rejects(remoteGet(warm), 'changed');
+  assert(phases.length === last, 'standalone does not reach the service');
+  result.textContent = 'PASS';
+} catch (error) { result.textContent = `FAIL: ${error.stack}`; throw error; }
+</script>

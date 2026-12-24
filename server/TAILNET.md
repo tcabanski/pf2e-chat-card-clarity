@@ -1,6 +1,6 @@
-# Shared cache on your tailnet — v0.6.2 public test prerelease
+# Shared cache on your tailnet — v0.7.0 public test prerelease
 
-The v0.6.2 Foundry module works with the existing v0.6.0 Go server. No server upgrade is required. If your shared service is already running, go to [Connect Foundry](#4-connect-foundry).
+The v0.7.0 Foundry module still works with the v0.6.0 Go server. Upgrade the server separately to enable incremental sync and shared cache totals; older servers use server-first reads. If your shared service is already running, go to [Connect Foundry](#4-connect-foundry).
 
 The recommended setup is a trusted Linux host with Docker Engine, Docker Compose v2, OpenSSL, curl and Tailscale already installed. For a new server setup, use a complete source checkout (including `server/`), not just the Foundry module ZIP. Tailscale Serve terminates HTTPS automatically; no Caddy or public port forwarding is required.
 

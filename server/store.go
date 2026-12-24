@@ -62,6 +62,7 @@ type Job struct {
 	InputTokens  int64     `json:"inputTokens"`
 	OutputTokens int64     `json:"outputTokens"`
 	UsageKnown   bool      `json:"usageKnown"`
+	CostKnown    bool      `json:"costKnown"`
 	Cost         float64   `json:"cost"`
 	ElapsedMs    int64     `json:"elapsedMs"`
 	Reason       string    `json:"reason"`
@@ -172,6 +173,8 @@ type Service struct {
 	cancel             context.CancelFunc
 	wg                 sync.WaitGroup
 	wake               chan struct{}
+	cacheEpoch         string
+	cacheStart         uint64
 }
 
 func put(b *bolt.Bucket, k []byte, v any) error {
@@ -305,7 +308,7 @@ func openService(dir string, allowed, providers map[string]bool, admin, token st
 			return e
 		}
 		s.next, s.blocked = rate.Next, rate.Blocked
-		return nil
+		return s.initChanges(tx)
 	})
 	if e != nil {
 		return nil, e
@@ -457,7 +460,7 @@ func (s *Service) submit(in Submit) (Job, error) {
 		if e != nil {
 			return e
 		}
-		j := record{Job: Job{ID: in.ID, Kind: in.Kind, Force: in.Force, State: "pending", Total: len(in.Items), Pending: len(in.Items), UsageKnown: true, Failures: []Failure{}}, Created: time.Now().UnixNano(), Revision: c.Revision, RevisionSeq: seq}
+		j := record{Job: Job{ID: in.ID, Kind: in.Kind, Force: in.Force, State: "pending", Total: len(in.Items), Pending: len(in.Items), UsageKnown: true, CostKnown: true, Failures: []Failure{}}, Created: time.Now().UnixNano(), Revision: c.Revision, RevisionSeq: seq}
 		_, e = tx.Bucket(itemsB).CreateBucket([]byte(in.ID))
 		if e != nil {
 			return e
@@ -920,6 +923,7 @@ func (s *Service) run(c Config, r ref, w work, msg jetstream.Msg) {
 		j.InputTokens += result.Input
 		j.OutputTokens += result.Output
 		j.UsageKnown = j.UsageKnown && result.Known
+		j.CostKnown = j.CostKnown && c.InputPrice > 0 && c.OutputPrice > 0
 		j.Cost += (float64(result.Input)*c.InputPrice + float64(result.Output)*c.OutputPrice) / 1e6
 		w.Queued = false
 		current, e := loadConfig(tx)
@@ -927,11 +931,7 @@ func (s *Service) run(c Config, r ref, w work, msg jetstream.Msg) {
 			return e
 		}
 		if result.Category == "" {
-			seq, e := tx.Bucket(cacheB).NextSequence()
-			if e != nil {
-				return e
-			}
-			if e := put(tx.Bucket(cacheB), []byte(w.Hash), cached{result.Summary, seq}); e != nil {
+			if e := saveCache(tx, w.Hash, result.Summary); e != nil {
 				return e
 			}
 			j.Completed++

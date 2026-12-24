@@ -186,6 +186,10 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.testProvider(w, r)
+	case path == "/v1/status" && method == "GET":
+		s.status(w, admin)
+	case path == "/v1/changes" && method == "GET":
+		s.changes(w, r)
 	case strings.HasPrefix(path, "/v1/cache/") && method == "GET":
 		h := strings.TrimPrefix(path, "/v1/cache/")
 		if !hashRE.MatchString(h) {
@@ -253,11 +257,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					return invalid
 				}
 				if b.Get([]byte(v.Hash)) == nil {
-					seq, e := b.NextSequence()
-					if e != nil {
-						return e
-					}
-					if e := put(b, []byte(v.Hash), cached{clean, seq}); e != nil {
+					if e := saveCache(tx, v.Hash, clean); e != nil {
 						return e
 					}
 					n++

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Black-box CONTRACT.txt checks; run with Python 3 and a compiled service."""
+"""Black-box checks against a compiled service and synthetic loopback provider."""
 import concurrent.futures
 import hashlib
 import http.server
@@ -401,6 +401,12 @@ class Suite:
         self.missing(f)
         self.missing(imported)
         baseline = len(self.calls(self.provider))
+        self.api('/changes', auth=None, status=401)
+        status = self.api('/status')
+        check(status['ready'] and not status['admin'], 'use-only readiness was not reported')
+        snapshot = self.api('/changes')
+        check(snapshot['reset'] and not snapshot['more'] and snapshot['total'] == status['total'],
+              'initial bounded snapshot did not agree with status')
         check(self.api('/lookup', method='POST', body={'hashes': [f.hash, imported.hash]}) == {'hits': []},
               'lookup reported a missing hit')
         entry = {'hash': imported.hash, 'summary': {'original': True}}
@@ -409,6 +415,9 @@ class Suite:
         check(load([entry]) == {'added': 1}, 'import did not add missing entry')
         check(load([{'hash': imported.hash, 'summary': SUMMARY}]) == {'added': 0}, 'import overwrote existing entry')
         self.cached(imported, {'original': True})
+        delta = self.api('/changes?cursor=' + snapshot['cursor'])
+        check(not delta['reset'] and not delta['more'] and delta['entries'] == [entry]
+              and delta['total'] == snapshot['total'] + 1, 'incremental import delta was incorrect')
         check(self.api('/lookup', method='POST', body={'hashes': [f.hash, imported.hash]}) == {'hits': [imported.hash]},
               'lookup did not confirm imported cache')
         check(len(self.calls(self.provider)) == baseline, 'cache-only request called provider')

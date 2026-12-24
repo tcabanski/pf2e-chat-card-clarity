@@ -2,6 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ID, RequestQueue, isNewMessage, isDesignatedGM, processingGM, initSharing, startSharing, refreshSharing, saveProviderKey, hasProviderKey, testProviderConnection, processCompendium, clearCache, saveImport, summaryPrompt, summaryPromptOverride, canGenerate, localConfig } from '../scripts/runtime.js';
 
+import { localReadiness, requireLocalReady } from '../scripts/jobs.js';
+
+test('local cost cap requires both prices before starting paid work', () => {
+  const context = { config: { url: 'https://example.invalid/v1/chat/completions', model: 'synthetic' },
+    limits: { maxCost: 1, inputPrice: 1, outputPrice: 0 } };
+  assert.deepEqual(localReadiness(context), { ready: false, providerReason: 'prices' });
+  assert.throws(() => requireLocalReady(context), { providerReason: 'prices' });
+  context.limits.outputPrice = 2;
+  assert.deepEqual(localReadiness(context), { ready: true, providerReason: '' });
+  context.limits.maxCost = context.limits.outputPrice = 0;
+  assert.doesNotThrow(() => requireLocalReady(context));
+});
+
 function deferred() {
   let resolve;
   const promise = new Promise(r => { resolve = r; });
@@ -189,7 +202,7 @@ test('test connection uses current values, never sends a saved key to a differen
   assert.equal(canGenerate(), false);
   await assert.rejects(processCompendium(), error => error.category === 'config');
   settings.backend = 'shared';
-  assert.equal(canGenerate(), true);
+  assert.equal(canGenerate(), false, 'shared generation requires authenticated provider readiness');
   assert.throws(localConfig, error => error.category === 'config');
   settings.backend = 'local';
   Object.assign(settings, { processHere: true, model: 'synthetic' });

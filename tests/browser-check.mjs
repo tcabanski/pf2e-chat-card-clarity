@@ -40,7 +40,7 @@ browser.stdio[4].on('data', chunk => {
 });
 try {
   await spawned;
-  for (const fixture of ['content.browser.html', 'sharing.browser.html', 'runtime.browser.html', 'jobs.browser.html']) {
+  for (const fixture of ['content.browser.html', 'sharing.browser.html', 'sync.browser.html', 'runtime.browser.html', 'jobs.browser.html']) {
     const { targetId } = await command('Target.createTarget', { url: pathToFileURL(resolve('tests', fixture)).href });
     const { sessionId } = await command('Target.attachToTarget', { targetId, flatten: true });
     let result;

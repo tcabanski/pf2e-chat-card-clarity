@@ -12,13 +12,11 @@ const hasShape = (value, keys) => value !== null && typeof value === 'object'
   && !Array.isArray(value) && Object.keys(value).length === keys.length
   && keys.every(key => Object.hasOwn(value, key));
 
-function validRecord(record) {
+function isSummaryRecord(record) {
   if (!hasShape(record, ['hash', 'summary']) || !isHash(record.hash)) return false;
-  try {
-    validateSummary(record.summary);
-    return JSON.stringify(record.summary).length <= MAX_ENTRY_CHARS;
-  } catch { return false; }
+  try { validateSummary(record.summary); return true; } catch { return false; }
 }
+const validRecord = record => isSummaryRecord(record) && JSON.stringify(record.summary).length <= MAX_ENTRY_CHARS;
 
 // Imports lack source boundaries. Every read validates them again.
 function validateImport(data) {
@@ -39,11 +37,35 @@ function validateImport(data) {
 
 export class SpellCache {
   #db;
+  #name;
+  #memory;
+  #channel;
+  #revision = 0;
+
+  constructor(name = DB_NAME) {
+    this.#name = name;
+    if (name === DB_NAME) this.#memory = new Map();
+  }
+
+  get inventoryRevision() { return this.#revision; }
+
+  #invalidateMemory(notify = false) {
+    this.#revision++;
+    this.#memory?.clear();
+    if (notify) this.#channel?.postMessage(null);
+    globalThis.document?.dispatchEvent(new Event('psh-inventory-change'));
+  }
+
+  #remember(hash, summary) {
+    if (!this.#memory || !summary) return;
+    if (this.#memory.size >= 512) this.#memory.delete(this.#memory.keys().next().value);
+    this.#memory.set(hash, { hash, summary });
+  }
 
   #open() {
     if (!this.#db) {
       this.#db = new Promise((resolve, reject) => {
-        const request = indexedDB.open(DB_NAME, 1);
+        const request = indexedDB.open(this.#name, 1);
         request.onupgradeneeded = () => request.result.createObjectStore(STORE, { keyPath: 'hash' });
         request.onsuccess = () => {
           const db = request.result;
@@ -51,6 +73,11 @@ export class SpellCache {
             db.close();
             this.#db = undefined;
           };
+          if (this.#memory && !this.#channel && globalThis.BroadcastChannel) {
+            this.#channel = new BroadcastChannel(`${DB_NAME}.saved`);
+            this.#channel.onmessage = () => this.#invalidateMemory();
+            this.#channel.unref?.();
+          }
           resolve(db);
         };
         request.onerror = () => reject(new Error('Unable to open spell cache.'));
@@ -80,7 +107,10 @@ export class SpellCache {
       if (!validRecord(record) || record.hash !== expected) return null;
       try { return validateSummary(record.summary, sections); } catch { return null; }
     };
-    return this.#transaction(migrate ? 'readwrite' : 'readonly', (store, done) => {
+    const hit = checked(this.#memory?.get(hash), hash);
+    if (hit) return hit;
+    const revision = this.#revision;
+    const result = await this.#transaction(migrate ? 'readwrite' : 'readonly', (store, done) => {
       const request = store.get(hash);
       request.onsuccess = () => {
         if (request.result !== undefined || !migrate) return done(checked(request.result, hash));
@@ -88,6 +118,7 @@ export class SpellCache {
         old.onsuccess = () => {
           const summary = checked(old.result, legacyHash);
           if (summary) {
+            // Migration preserves the source's cache hit and must not invalidate its scan.
             store.put({ hash, summary });
             store.delete(legacyHash);
           }
@@ -95,6 +126,9 @@ export class SpellCache {
         };
       };
     });
+    if (revision !== this.#revision) return this.get(hash, sections, legacyHash);
+    this.#remember(hash, result);
+    return result;
   }
 
   async put(hash, sections, summary) {
@@ -102,10 +136,67 @@ export class SpellCache {
     const record = { hash, summary: validateSummary(summary, sections) };
     if (!validRecord(record)) throw new Error('Invalid spell cache entry.');
     await this.#transaction('readwrite', store => store.put(record));
+    this.#invalidateMemory(true);
+    this.#remember(hash, record.summary);
   }
 
   async clear() {
     await this.#transaction('readwrite', store => store.clear());
+    this.#invalidateMemory(true);
+  }
+
+  // Only on a separate shared-copy database. Never change the local v1 schema.
+  async sharedCheckpoint() {
+    return this.#transaction('readonly', (store, done) => {
+      const request = store.get('!cursor');
+      request.onsuccess = () => done(request.result ?? { cursor: '' });
+    });
+  }
+
+  async getShared(hash, sections) {
+    return this.#transaction('readonly', (store, done) => {
+      const meta = store.get('!cursor');
+      meta.onsuccess = () => {
+        if (!meta.result || meta.result.staging) return done(null);
+        const row = store.get(`${meta.result.active}:${hash}`);
+        row.onsuccess = () => {
+          try { done(row.result ? validateSummary(row.result.summary, sections) : null); }
+          catch { done(null); }
+        };
+      };
+    });
+  }
+
+  async applyChanges(previous, { cursor, reset, more, entries }) {
+    if (entries.some(record => !isContentHash(record.hash) || (record.summary !== null && !isSummaryRecord(record)))) {
+      throw new Error('Invalid shared cache entry.');
+    }
+    const range = slot => IDBKeyRange.bound(`${slot}:`, `${slot};`, false, true);
+    return this.#transaction('readwrite', (store, done) => {
+      const request = store.get('!cursor');
+      request.onsuccess = () => {
+        let { cursor: saved = '', active = 'a', staging, lastSync } = request.result ?? {};
+        // A stale request must not roll back a newer page (including across tabs).
+        if (saved !== previous) return done(null);
+        if (reset) {
+          staging = active === 'a' ? 'b' : 'a';
+          store.delete(range(staging));
+        }
+        for (const { hash, summary } of entries) {
+          const key = `${staging ?? active}:${hash}`;
+          if (summary === null) store.delete(key);
+          else store.put({ hash: key, summary });
+        }
+        if (staging && !more) {
+          store.delete(range(active));
+          active = staging;
+          staging = undefined;
+        }
+        if (!more) lastSync = Date.now();
+        store.put({ hash: '!cursor', cursor, active, staging, lastSync });
+        done({ usable: !staging, lastSync });
+      };
+    });
   }
 
   async exportData() {
@@ -119,7 +210,7 @@ export class SpellCache {
 
   async importData(data) {
     const entries = validateImport(data);
-    return this.#transaction('readwrite', (store, done) => {
+    const count = await this.#transaction('readwrite', (store, done) => {
       const request = store.getAll();
       request.onsuccess = () => {
         const existing = new Set(request.result.filter(validRecord).map(record => record.hash));
@@ -132,6 +223,8 @@ export class SpellCache {
         done(count);
       };
     });
+    if (count) this.#invalidateMemory(true);
+    return count;
   }
 
   async count() {

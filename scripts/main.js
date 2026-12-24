@@ -113,7 +113,7 @@ Hooks.once('init', () => {
     type: String, default: 'legacy', onChange: safely(onSummaryPromptChange)
   });
   register('autoRequest', {
-    name: 'Request AI results for new spells', hint: 'Off by default. The processing GM sends uncached spell descriptions to the AI provider. May cost money.',
+    name: 'Request AI results for new spells', hint: 'Off by default. New eligible cache misses can send spell descriptions to the AI provider. Requests and configured retries may cost money.',
     scope: 'world', type: Boolean, default: false
   });
   register('providerUrl', {
@@ -126,7 +126,7 @@ Hooks.once('init', () => {
     type: String, default: '', choices: effortChoices, onChange: safely(onDesignationChange)
   });
   register('requestTimeout', { name: 'Request timeout (seconds)', hint: 'Time limit per provider attempt (5–180 seconds).', type: Number, default: 60, range: { min: 5, max: 180, step: 1 } });
-  register('retryOnce', { name: 'Retry new spell requests once', hint: 'Retry transient failures or invalid output on live spells only. May incur extra AI charges.', type: Boolean, default: true });
+  register('retryOnce', { name: 'Retry new spell requests once', hint: 'Allow one short rate-limit retry or a corrective retry for missing spell controls. Corrective retries may incur extra charges.', type: Boolean, default: true });
   register('debugLogging', { name: 'Debug logging', hint: 'Log request attempts and spell outcomes in the processing GM’s browser only. No rules text, prompt, URL or credentials.', type: Boolean, default: false });
   register('concurrency', { name: 'Concurrent requests', hint: 'Shared limit for live and compendium requests.', type: Number, default: 2, range: { min: 1, max: 4, step: 1 } });
   game.settings.registerMenu(ID, 'cache', {
@@ -142,6 +142,11 @@ Hooks.once('init', () => {
     icon: 'fa-solid fa-gauge', type: LimitsConfig, restricted: true
   });
   globalThis.document?.addEventListener('psh-processor-change', safely(() => refreshProcessorStatus()));
+  globalThis.document?.addEventListener('psh-shared-token-change', invalidateConfigLocation);
+  globalThis.document?.addEventListener('psh-shared-access-change', invalidateConfigLocation);
+  globalThis.addEventListener?.('storage', event => {
+    if (event.key === null || event.key.startsWith(`${ID}.serviceToken.`)) invalidateConfigLocation();
+  });
   Hooks.on('renderSettingsConfig', safely(renderSettingsConfig));
   Hooks.on('renderChatMessageHTML', safely((message, root) => onRenderMessage(message, root)));
   Hooks.once('ready', () => {

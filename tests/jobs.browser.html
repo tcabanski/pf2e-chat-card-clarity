@@ -6,7 +6,7 @@
 import { ID, cache, initSharing, startSharing, isDesignatedGM, refreshSharing, clearCache, saveImport, processCompendium, startLiveClock, onCreateMessage, onRenderMessage } from '../scripts/runtime.js';
 import { spellContent } from '../scripts/content.js';
 import { saveToken } from '../scripts/remote.js';
-import { scan, submit, listJobs, action, startJobs } from '../scripts/jobs.js';
+import { scan, scanCurrent, submit, listJobs, action, startJobs, sharedImportEntries, activityScope, recordActivity, listActivity } from '../scripts/jobs.js';
 
 const assert = (value, message) => { if (!value) throw new Error(message); };
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -33,9 +33,16 @@ const documents = new Map(['a', 'b', 'c', 'd'].map((id, i) => [id, {
 }]));
 documents.get('d').system.description.value = documents.get('a').system.description.value;
 const index = [...documents.values()].map(({ id, name }) => ({ _id: id, name }));
-game.packs.set(pack, { collection: pack, getIndex: async () => index, getDocument: async id => documents.get(id) });
+const batches = [];
+const compendium = { collection: pack, getIndex: async () => index, getDocument: async id => documents.get(id),
+  getDocuments: async ({ _id__in }) => {
+    batches.push(_id__in);
+    return _id__in.flatMap(id => documents.has(id) ? [documents.get(id)] : []);
+  } };
+game.packs.set(pack, compendium);
 game.packs.set('world.private', { getIndex() { throw new Error('Homebrew pack must not be scanned'); } });
-let calls = 0, auth = false, failNetwork = false, omitUsage = false, failUpload = false, remoteCalls = [], paidGate, release, remoteJob;
+let calls = 0, auth = false, failNetwork = false, omitUsage = false, failUpload = 0, readyRemote = true, remoteCalls = [], paidGate, release, remoteJob;
+const remoteHits = new Set();
 const reply = () => Response.json({ choices: [{ finish_reason: 'stop', message: { content: '{"original":true}' } }], usage: omitUsage ? undefined : { prompt_tokens: 10, completion_tokens: 5 } });
 globalThis.fetch = async (url, options) => {
   url = String(url);
@@ -53,14 +60,16 @@ globalThis.fetch = async (url, options) => {
   const body = options.body ? JSON.parse(options.body) : undefined;
   remoteCalls.push({ path, body });
   assert(!JSON.stringify(body ?? {}).includes('Private synthetic note') && !JSON.stringify(body ?? {}).includes(settings.providerUrl), 'no local settings or private source sent');
-  if (path === '/v1/lookup') return Response.json({ hits: [] });
+  if (path === '/v1/status') return Response.json({ admin: true, ready: readyRemote, total: remoteHits.size });
+  if (path === '/v1/lookup') return Response.json({ hits: body.hashes.filter(hash => remoteHits.has(hash)) });
   if (path === '/v1/jobs' && options.method === 'POST') {
     assert(body.items.every(item => Object.keys(item).sort().join(',') === 'context,hash,name,sections' && !JSON.stringify(item).includes('<p>')), 'normalized semantic transport only');
-    if (failUpload) throw new TypeError('interrupted upload');
+    if (failUpload) return Response.json({ error: 'synthetic response not for display' }, { status: failUpload });
     remoteJob = { id: body.id, kind: 'bulk', force: body.force, state: 'pending', total: body.items.length, pending: body.items.length, skipped: 0, completed: 0, failed: 0, uncertain: 0, inputTokens: 0, outputTokens: 0, usageKnown: true, cost: 0, elapsedMs: 0, reason: '', failures: [] };
     return Response.json(remoteJob);
   }
   if (path === '/v1/jobs') return Response.json({ jobs: remoteJob ? [remoteJob] : [] });
+  if (/^\/v1\/jobs\/[^/]+$/.test(path)) return path.endsWith(`/${remoteJob?.id}`) ? Response.json(remoteJob) : Response.json({ error: 'Not found.' }, { status: 404 });
   if (path === `/v1/jobs/${remoteJob?.id}/cancel`) return Response.json(remoteJob = { ...remoteJob, state: 'cancelled' });
   throw new Error('Unexpected synthetic endpoint');
 };
@@ -80,6 +89,35 @@ try {
   await wait(600);
   assert(jobTransactions === 0, 'idle ready hook does not poll job storage');
   await cache.clear();
+  {
+    const fallbackIndex = compendium.getIndex;
+    compendium.getIndex = async () => [...index, ...Array.from({ length: 197 }, (_, i) => ({ _id: `absent-${i}` }))];
+    const controller = new AbortController(), progress = [];
+    const resumeProgress = (done, total) => {
+      progress.push([done, total]);
+      if (done === 100) controller.abort();
+    };
+    assert(await scan({ signal: controller.signal, onProgress: resumeProgress }).then(() => false, error => error.name === 'AbortError'),
+      'cancel interrupts after the current batch');
+    assert(JSON.stringify(progress) === '[[0,201],[100,201]]' && batches.length === 1 && batches[0].length === 100,
+      'cancel stops subsequent Foundry queries');
+    const fullProgress = [];
+    const inventory = await scan({ onProgress: (...args) => fullProgress.push(args) });
+    assert(inventory.total === 201 && inventory.eligible === 3 && inventory.missing === 3 && inventory.cached === 0 &&
+      inventory.unsupported === 197 && inventory.duplicate === 1 && scanCurrent(inventory), 'inventory partitions entries without mixing duplicates and misses');
+    assert(JSON.stringify(fullProgress) === '[[0,201],[100,201],[200,201],[201,201]]' &&
+      batches.slice(1).map(batch => batch.length).join() === '100,100,1' && calls === 0, 'scan uses bounded Foundry batches and costs nothing');
+    compendium.getIndex = fallbackIndex;
+    const localScope = activityScope();
+    for (let i = 0; i < 34; i++) await recordActivity(localScope, 'scan-started');
+    assert((await listActivity()).length === 30, 'activity is bounded');
+    settings.backend = 'shared';
+    assert((await listActivity()).length === 0 && !scanCurrent(inventory), 'activity and reusable scan are location scoped');
+    await recordActivity(localScope, 'scan-failed');
+    settings.backend = 'local';
+    assert((await listActivity()).length === 30 && (await listActivity()).every(row => row.event === 'scan-started'),
+      'closed scope cannot receive stale activity writes');
+  }
   const first = await scan();
   assert(first.total === 4 && first.skipped === 1 && first.items.length === 3 && calls === 0, 'free full-pack deduplicated scan');
   // An already-open manual confirmation must recheck ownership after the job takes the slot.
@@ -219,16 +257,19 @@ try {
   // Fresh source hashes avoid overlapping the intentionally unresolved settings-change job.
   for (const item of documents.values()) item.system.description.value += '<p>Range 30 feet.</p>';
   settings.maxCost = 100; settings.inputPrice = 0;
-  const budgeted = await submit(await scan({ force: true }), { force: true });
-  assert((await state(budgeted.id, 'paused')).reason.includes('prices') && calls === 12, 'cost cap requires input price');
+  const beforeBudget = (await listJobs()).length;
+  assert(await submit(await scan({ force: true }), { force: true }).then(() => false, error => error.providerReason === 'prices'), 'cost cap requires input price');
   settings.inputPrice = 1; settings.outputPrice = 0;
-  await action(budgeted.id, 'retry');
-  assert((await state(budgeted.id, 'paused')).reason.includes('prices') && calls === 12, 'retry requires output price too');
+  assert(await submit(await scan({ force: true }), { force: true }).then(() => false, error => error.providerReason === 'prices') &&
+    calls === 12 && (await listJobs()).length === beforeBudget, 'missing prices block job creation and paid work');
   settings.outputPrice = 2; omitUsage = true;
-  await action(budgeted.id, 'resume');
+  const budgeted = await submit(await scan({ force: true }), { force: true });
   const unknownCost = await until(async () => { const job = await get(budgeted.id); return job?.state === 'paused' && job.completed === 1 && job; });
   assert(!unknownCost.usageKnown && calls === 13, 'missing usage stops cost-capped batch after saving');
   omitUsage = false;
+  settings.outputPrice = 0;
+  assert(await action(budgeted.id, 'retry').then(() => false, error => error.providerReason === 'prices') && calls === 13, 'retry rechecks prices before work');
+  settings.outputPrice = 2;
   await action(budgeted.id, 'retry');
   assert((await state(budgeted.id, 'paused')).reason.includes('usage') && calls === 13, 'retry cannot bypass unknown capped usage');
   await action(budgeted.id, 'cancel');
@@ -242,20 +283,59 @@ try {
   settings.backend = 'shared';
   saveToken(settings.serviceUrl, 'synthetic-service-token-long-enough');
   refreshSharing(); await until(isDesignatedGM);
-  const sharedScan = await scan();
-  assert(sharedScan.total === 4 && sharedScan.items.length === 3 && remoteCalls.some(call => call.path === '/v1/lookup'), 'shared scan ignores local cache and uses free lookup');
-  failUpload = true;
-  const receipt = await submit(sharedScan, { limit: 2 });
-  assert(receipt.state === 'uncertain' && (await get(receipt.id)).state === 'uncertain', 'interrupted upload retains receipt');
-  failUpload = false;
+  const restricted = { id: 'restricted', pack, type: 'spell', system: { description: { value: '<p style="display:none">Synthetic note</p>' } } };
+  documents.set(restricted.id, restricted); index.push({ _id: restricted.id });
+  let sharedScan = await scan();
+  const staleScan = sharedScan;
+  saveToken(settings.serviceUrl, 'rotated-synthetic-service-token');
+  assert(!scanCurrent(staleScan) && await submit(staleScan, { limit: 2 }).then(() => false, error => error.category === 'changed'),
+    'same-tab token rotation invalidates pre-submit inventory');
+  sharedScan = await scan();
+  window.dispatchEvent(new StorageEvent('storage', { storageArea: localStorage, key: 'unrelated' }));
+  assert(scanCurrent(sharedScan), 'unrelated browser storage leaves inventory usable');
+  const tokenSlot = `${ID}.serviceToken.${JSON.stringify([world, user.id])}`, originalSlot = localStorage.getItem(tokenSlot);
+  localStorage.removeItem(tokenSlot);
+  assert(!scanCurrent(sharedScan), 'token rotation fails closed even before notification');
+  localStorage.setItem(tokenSlot, originalSlot);
+  window.dispatchEvent(new StorageEvent('storage', { storageArea: localStorage, key: tokenSlot }));
+  assert(!scanCurrent(sharedScan), 'matching cross-tab token storage invalidates inventory');
+  sharedScan = await scan();
+  assert(sharedScan.total === 5 && sharedScan.items.length === 3 && sharedScan.unsupported === 1 &&
+    remoteCalls.some(call => call.path === '/v1/lookup' && call.body.hashes.length === 3), 'free shared lookup excludes restricted content and ignores local cache');
+  const [cached, valid, invalid] = sharedScan.items;
+  remoteHits.add(cached.hash);
+  const currentScan = await scan();
+  assert(currentScan.cached === 1 && currentScan.missing === 2, 'shared hits and misses count distinct content');
+  const applicable = await sharedImportEntries(currentScan, [{ hash: cached.hash, summary: { original: true } },
+    { hash: valid.hash, summary: { original: true } }, { hash: invalid.hash, summary: { sections: [] } },
+    { hash: `s4:${'e'.repeat(64)}`, summary: { original: true } }, null]);
+  assert(applicable.length === 1 && applicable[0].hash === valid.hash, 'shared import keeps only missing, publicly matched, valid entries');
+  remoteHits.clear();
+  readyRemote = false;
+  assert(await submit(sharedScan, { limit: 2 }).then(() => false, error => error.category === 'config') && !remoteCalls.some(call => call.path === '/v1/jobs'),
+    'server readiness is rechecked before paid submission and no receipt created');
+  readyRemote = true;
+  failUpload = 400;
+  assert(await submit(sharedScan, { limit: 2 }).then(() => false, error => error.event === 'submission-rejected') &&
+    (await listJobs()).length === 0 && (await listActivity())[0]?.event === 'submission-rejected', 'definite rejection removes receipt and persists safe failure');
+  remoteCalls = [];
+  failUpload = 500;
+  const receipt = await submit(await scan(), { limit: 2 });
+  assert(receipt.state === 'uncertain' && (await get(receipt.id)).state === 'uncertain', 'ambiguous server error retains receipt');
+  failUpload = 400;
+  assert((await action(receipt.id, 'retry')).submissionUnconfirmed && (await get(receipt.id)).submissionUnconfirmed,
+    'a rejection during replay cannot disprove acceptance of the original POST');
+  failUpload = 0;
   const duplicate = await scan();
   rejected = false;
   try { await submit(duplicate, { limit: 2 }); } catch { rejected = true; }
   const uploads = () => remoteCalls.filter(call => call.path === '/v1/jobs' && call.body);
-  assert(rejected && uploads().length === 1, 'duplicate blocked without automatic upload replay');
+  assert(rejected && uploads().length === 2, 'duplicate blocked without automatic upload replay');
   const remote = await action(receipt.id, 'retry');
-  assert(uploads().length === 2 && uploads().every(call => call.body.id === receipt.id), 'explicit retry resends original upload ID');
+  assert(uploads().length === 3 && uploads().every(call => call.body.id === receipt.id), 'explicit retry resends original upload ID');
   assert(remote.total === 2 && (await get(remote.id)).state === 'pending' && calls === 14, 'shared submits representative sample and lists server job, no local provider');
+  assert((await action(receipt.id, 'retry', { reconcileOnly: true })).id === receipt.id && uploads().length === 3 &&
+    !remoteCalls.some(call => call.path.endsWith('/retry')), 'stale receipt confirmation never becomes a paid retry after reconciliation');
   assert((await action(remote.id, 'cancel')).state === 'cancelled', 'shared action forwarded');
   document.getElementById('result').textContent = 'PASS';
 } catch (error) {

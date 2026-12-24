@@ -57,6 +57,14 @@ function restrictedElement(element) {
   });
 }
 
+export function publicSpellSource(html) {
+  if (typeof html !== 'string' || !html.trim()) return false;
+  try {
+    const root = parseOriginal(html);
+    return Boolean(root && ![...root.querySelectorAll('*')].some(restrictedElement));
+  } catch { return false; }
+}
+
 const publicMarkup = new WeakMap();
 
 function publicOriginal(message) {
@@ -76,10 +84,7 @@ function publicOriginal(message) {
 
 function publicCard(source, content, flavor) {
   try {
-    for (const html of [source, flavor]) {
-      const root = parseOriginal(html);
-      if (!root || [...root.querySelectorAll('*')].some(restrictedElement)) return false;
-    }
+    if (!publicSpellSource(source) || (flavor.trim() && !publicSpellSource(flavor))) return false;
     const root = parseOriginal(content);
     if (!root) return false;
     const cards = root.querySelectorAll('.chat-card, .item-card'), sections = root.querySelectorAll('.card-content');
@@ -92,10 +97,13 @@ function publicCard(source, content, flavor) {
   } catch { return false; }
 }
 
-export function createSharing({ eligible, changed, lookup, receive }) {
+export function createSharing({ eligible, changed, lookup, receive, revoked = () => {} }) {
   let game, started = false, paused = false, elected = null;
   let locks, lease, epoch = 0, sweeping = false, dirty = false;
   const readiness = new Map(), disconnected = new Set(), history = new Map(), publishing = new Map();
+  const viewers = new Set(), receiptEpochs = new Map();
+  let sharingRevision = 0;
+  const revokeFrom = id => { receiptEpochs.set(id, (receiptEpochs.get(id) ?? 0) + 1); revoked(id); };
   const self = () => game?.user;
   const current = id => game?.users?.get?.(id);
   const active = user => user?.active === true && !disconnected.has(user.id);
@@ -110,6 +118,7 @@ export function createSharing({ eligible, changed, lookup, receive }) {
 
   function setElected(id) {
     if (elected === id) return;
+    if (elected === self()?.id) invalidate();
     elected = id;
     try { changed(); } catch { /* Do not break election or chat. */ }
     try { globalThis.document?.dispatchEvent(new Event('psh-processor-change')); } catch { /* No DOM. */ }
@@ -190,11 +199,12 @@ export function createSharing({ eligible, changed, lookup, receive }) {
     if (typeof locks?.request !== 'function' || !game?.world?.id) locks = null;
     globalThis.Hooks?.on?.('userConnected', (user, connected) => {
       if (!user?.id) return;
-      if (connected) disconnected.delete(user.id); else disconnected.add(user.id);
+      if (connected) disconnected.delete(user.id);
+      else { disconnected.add(user.id); if (user.isGM) revokeFrom(user.id); }
       if (user.isGM || user.id === self()?.id || readiness.has(user.id)) refresh();
     });
     globalThis.Hooks?.on?.('updateUser', (user, changes) => {
-      if (changes && Object.hasOwn(changes, 'role')) refresh();
+      if (changes && Object.hasOwn(changes, 'role')) { revokeFrom(user.id); refresh(); }
     });
     globalThis.addEventListener?.('pagehide', () => { paused = true; refresh(); });
     globalThis.addEventListener?.('pageshow', () => { if (paused) { paused = false; refresh(); } });
@@ -223,12 +233,22 @@ export function createSharing({ eligible, changed, lookup, receive }) {
     const hash = await receive(id);
     return localViewer(id) && token(hash) ? hash : null;
   };
-  async function accept(id, value, sender) {
+  async function accept(id, value, sender, epoch = receiptEpochs.get(sender.id) ?? 0) {
     const validated = result(value, value?.sourceHash);
-    if (!validated || !gmViewer(id, sender) || await localHash(id) !== validated.sourceHash
-      || !gmViewer(id, sender) || !localViewer(id)) return null;
-    await receive(id, validated);
+    const permitted = () => (receiptEpochs.get(sender.id) ?? 0) === epoch && gmViewer(id, sender) && localViewer(id);
+    if (!validated || !permitted() || await localHash(id) !== validated.sourceHash || !permitted()) return null;
+    await receive(id, validated, sender.id, permitted);
     return null;
+  }
+
+  function invalidate() {
+    sharingRevision++;
+    // Only notify recipients that already received a summary; no document identities in the notice.
+    for (const id of viewers) {
+      const user = current(id);
+      if (active(user)) void query(user, { op: 'invalidate' });
+    }
+    viewers.clear();
   }
 
   async function handle(data, user) {
@@ -247,10 +267,14 @@ export function createSharing({ eligible, changed, lookup, receive }) {
       const hash = await localHash(data.id);
       return gmViewer(data.id, sender) ? hash : null;
     }
+    if (data?.op === 'invalidate' && fromGM) { revokeFrom(sender.id); return null; }
     if (data?.op === 'push') return fromGM ? accept(data.id, data, sender) : null;
     if (data?.op !== 'request' || !token(data.sourceHash) || !processing() || !allowed(data.id, sender)) return null;
+    const revision = sharingRevision;
     const value = result(await lookup(data.id), data.sourceHash);
-    return processing() && allowed(data.id, current(sender.id)) ? value : null;
+    if (!value || sharingRevision !== revision || !processing() || !allowed(data.id, current(sender.id))) return null;
+    viewers.add(sender.id);
+    return value;
   }
 
   function init() {
@@ -261,14 +285,18 @@ export function createSharing({ eligible, changed, lookup, receive }) {
 
   async function send(id, hash, summary) {
     if (!processing() || !message(id) || !result({ sourceHash: hash, summary }, hash)) return;
+    const revision = sharingRevision;
     const targets = game.users?.filter?.(user => user.id !== self().id && allowed(id, user)) ?? [];
     const matched = (await Promise.all(targets.map(async user => await query(user, { op: 'probe', id }) === hash ? user.id : null))).filter(Boolean);
     if (!matched.length || !processing() || !message(id)) return;
     const value = result(await lookup(id), hash);
-    if (!value || !processing()) return;
+    if (!value || sharingRevision !== revision || !processing()) return;
     await Promise.all(matched.map(target => {
       const user = current(target);
-      if (processing() && allowed(id, user)) return query(user, { op: 'push', id, ...value });
+      if (processing() && allowed(id, user)) {
+        viewers.add(target);
+        return query(user, { op: 'push', id, ...value });
+      }
     }));
   }
 
@@ -288,8 +316,9 @@ export function createSharing({ eligible, changed, lookup, receive }) {
     for (const target of targets) {
       const user = current(target.id);
       if (!user || !gmViewer(id, user) || !localViewer(id)) continue;
+      const epoch = receiptEpochs.get(user.id) ?? 0;
       const value = result(await query(user, { op: 'request', id, sourceHash: hash }), hash);
-      if (value) { await accept(id, value, user); return; }
+      if (value) { await accept(id, value, user, epoch); return; }
     }
   }
 
@@ -303,5 +332,5 @@ export function createSharing({ eligible, changed, lookup, receive }) {
     return history.get(key);
   }
 
-  return { init, start, refresh, processor, publish, request };
+  return { init, start, refresh, processor, publish, request, invalidate };
 }

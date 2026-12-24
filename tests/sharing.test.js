@@ -14,8 +14,8 @@ function world() {
   const add = (id, role, options = {}) => {
     const user = { id, role, isGM: role >= 3, active: true };
     users.set(id, user);
-    const handlers = {}, hooks = {}, messages = new Map([['cast', spell()]]), painted = [], changes = [];
-    const state = { user, handlers, hooks, messages, painted, changes, enabled: true, visibility: 'all', hash, lookups: 0, ...options };
+    const handlers = {}, hooks = {}, messages = new Map([['cast', spell()]]), painted = [], changes = [], revoked = [];
+    const state = { user, handlers, hooks, messages, painted, changes, revoked, enabled: true, visibility: 'all', hash, lookups: 0, ...options };
     // Each browser has its own User documents and query method, bound to its authenticated sender.
     const view = peer => peer && { ...peer, query: async (name, data, opts) => {
       assert.equal(opts.timeout, 3000);
@@ -36,6 +36,7 @@ function world() {
       eligible: () => state.enabled,
       changed: () => changes.push(state.sharing.processor()?.id ?? null),
       lookup: async id => { state.lookups++; return messages.has(id) ? { sourceHash: state.hash, summary: state.summary ?? summary } : null; },
+      revoked: id => revoked.push(id),
       receive: async (id, result) => {
         if (!state.enabled || !messages.has(id)) return null;
         if (result && result.sourceHash === state.hash) painted.push(result);
@@ -99,6 +100,18 @@ test('targeted live delivery probes viewers, verifies cached source and includes
   assert.ok(!w.calls.some(call => call.from === 'p'));
   gm.hash = 'new'; gm.sharing.publish('cast', hash, summary); await flush();
   assert.equal(player.painted.length, 1);
+});
+
+test('access invalidation names no spell and only notifies previous recipients', async () => {
+  const w = world(), gm = w.add('gm', 4), p = w.add('p', 1), mismatch = w.add('m', 1, { hash: 'different' });
+  for (const c of [gm, p, mismatch]) c.start();
+  await flush();
+  await p.sharing.request('cast', hash);
+  gm.sharing.invalidate();
+  await flush();
+  assert.deepEqual(p.revoked, ['gm']);
+  assert.deepEqual(mismatch.revoked, []);
+  assert.deepEqual(w.calls.filter(call => call.data.op === 'invalidate').map(call => [call.to, call.data]), [['p', { op: 'invalidate' }]]);
 });
 
 test('public-only player sharing, authorized GM whispers, and blind denial', async () => {
