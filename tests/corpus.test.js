@@ -16,7 +16,7 @@ function source(html) {
     if (part.startsWith('</')) assert.equal(stack.pop().name, part.slice(2, -1));
     else if (part.startsWith('<')) {
       const [name, ...attrs] = part.slice(1, -1).split(' ');
-      assert.ok(['li', 'ul', 'ol', 'p', 'strong', 'b', 'h2', 'a', 'em', 'i', 'button'].includes(name));
+      assert.ok(['li', 'ul', 'ol', 'p', 'strong', 'b', 'h2', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'a', 'em', 'i', 'button'].includes(name));
       const attributes = new Map(attrs.map(attr => attr.split('=').map(value => value.replaceAll('"', ''))));
       const node = { name, localName: name, nodeType: 1, childNodes: [], matches: selector => selector.split(', ').some(rule =>
         rule === name || rule === 'a[data-uuid]' && name === 'a' && attributes.has('data-uuid') || rule.startsWith('.') && attributes.get('class') === rule.slice(1) || rule === '[data-uuid]' && attributes.has('data-uuid')),
@@ -54,7 +54,19 @@ for (const [name, html, rows, checks] of spells) test(name, async t => {
   assert.equal((await dest.applyImport(await dest.planImport({ version: 4, entries }))).added, 1);
   const saved = await dest.get(hash, content.sections);
   assert.deepEqual(saved, result);
-  assert.deepEqual(saved.sections.map(e => e.role), rows.map(row => row[0]));
+  assert.deepEqual(saved.sections.map(e => e.role), rows.map((row, i) => name === 'Wish Market' && i === 1 ? 'original' : row[0]));
+  if (name === 'Wish Market') {
+    assert.deepEqual(content.sections.map(s => [s.id, s.title, s.group, s.text]), [
+      [0, '', undefined, 'Roll {{0}} once.'],
+      [1, '', undefined, '1d4 Offer 1 Receive {{1}} 2 Pay silver 3 Attempt {{2}} 4 Roll again'],
+      [2, 'Heightened (+1)', undefined, 'Heightened (+1) Add {{3}}.'],
+    ]);
+    assert.deepEqual(saved.sections[1], { id: 1, role: 'original', bullets: [] });
+    const [system, user] = JSON.parse(fetch.mock.calls[0].arguments[1].body).messages;
+    assert.match(system.content, /"table":true use role original/);
+    assert.equal(JSON.parse(user.content).sections[1].table, true);
+    assert.doesNotMatch(user.content, /<table|Item.Key/);
+  }
   const rules = saved.sections.map(({ id, role, bullets }) => {
     const { title, text } = content.sections[id];
     if (role === 'original') return text;
@@ -140,4 +152,48 @@ test('s4 joins a standalone heading to a bold field with an inline control', () 
   assert.deepEqual(sections.map(({ id, title, text }) => [id, title, text]), [
     [0, '', 'Start here.'], [1, 'Travel', 'Travel Terrain Roll {{0}}.'], [2, '', 'Take {{1}}.'],
   ]);
+});
+
+test('table fallback is source-only and cannot mask foreign or missing non-table slots', async t => {
+  const [, html, rows] = spells.find(([name]) => name === 'Wish Market');
+  const content = source(html);
+  let model;
+  t.mock.method(globalThis, 'fetch', async () => reply(model));
+  model = [rows[0], ['outcome', 'Flattened'], rows[2]];
+  assert.equal((await requestSummary(content, config)).sections[1].role, 'original');
+  for (model of [
+    [rows[0], ['outcome', '[ROLL_0_OFFER]'], rows[2]],
+    [['mechanics', '[LINK_1_KEY]'], rows[1], rows[2]],
+    [rows[0], rows[1], ['heightening', 'Missing']],
+    [rows[0], ['outcome', '<table>'], rows[2]],
+    [rows[0], ['outcome', '[LINK_1_KEY] [LINK_1_KEY]'], rows[2]],
+  ]) await assert.rejects(requestSummary(content, config), e => ['structure', 'placeholders'].includes(e.category));
+  const plain = source('<p>1d4 Offer 1 Receive key 2 Pay silver</p>');
+  plain.sections[0].table = true;
+  model = [['outcome', 'Flattened']];
+  await assert.rejects(requestSummary(plain, config), { subreason: 'titleRequired' });
+});
+
+test('numeric operators and nesting are distinct, and padding cannot hide unsafe bullets', async t => {
+  const content = source('<p>Test distances.</p>');
+  let bullets;
+  t.mock.method(globalThis, 'fetch', async () => reply([['mechanics', ...bullets]]));
+  bullets = [' Range >=30, <=300 ', ' > Range <30 or >300 '];
+  assert.deepEqual((await requestSummary(content, config)).sections[0].bullets, ['Range ≥30, ≤300', '> Range ＜30 or ＞300']);
+  for (bullets of [[' > 30 ft'], ['Parent', ' > > 30 '], ['Parent', ' > '], ['Parent', '>  two spaces'],
+    ...['<script>30', 'a < b', 'a >> 2', 'A\nB', '\x00A', 'a\u007f', '\u202e30', '[[/r 1d4]]', '@UUID[Item.A]', '**bold**'].map(b => [' ' + b + ' '])]) {
+    await assert.rejects(requestSummary(content, config));
+  }
+});
+
+test('authored table metadata preserves standalone heading joins and list grouping', async t => {
+  const content = source('<h2>Offers</h2><table><tr><td>Take @UUID[Item.A]{Key}</td></tr></table>' +
+    '<ol><li><p>Pay once.</p><table><tr><td>Gold</td></tr></table></li></ol><p>Leave.</p>');
+  assert.deepEqual(content.sections.map(s => [s.id, s.group, s.text]), [
+    [0, undefined, 'Offers Take {{0}}'], [1, 1, 'Pay once.'], [2, 1, 'Gold'], [3, undefined, 'Leave.'],
+  ]);
+  assert.deepEqual(transport(content).sections.map(s => s.table), [true, undefined, true, undefined]);
+  t.mock.method(globalThis, 'fetch', async () => reply([['mechanics', 'Take key'], ['step', 'Pay once'], ['flavor'], ['mechanics', 'Leave']]));
+  const result = await requestSummary(content, config);
+  assert.deepEqual(result.sections.map(s => s.role), ['original', 'step', 'original', 'mechanics']);
 });

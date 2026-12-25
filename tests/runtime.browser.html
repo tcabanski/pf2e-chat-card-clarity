@@ -1016,6 +1016,30 @@ try {
   const bulkContent = await spellContent(manualMessage.item);
   assert((await processCompendium()).skipped === 1 && manualCalls === 5 && (await cache.get(bulkContent.hash, bulkContent.sections))?.original, 'bulk keeps cached result after effort change');
   assert((await processCompendium({ force: true })).completed === 1 && manualCalls === 6 && manualBodies[5].reasoning_effort === 'max', 'force run uses saved effort');
+  onRenderMessage(manualMessage, manualRoot);
+  await until(() => manualRoot.querySelector('.psh-reprocess')?.disabled === false);
+  const beforeBulletChecks = globalThis.fetch;
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { liveReport = text; } } });
+  try {
+    for (const [bullet, issue] of [['private\ud800', 'malformed Unicode'], ['private'.repeat(300), 'too long'], ['   ', 'blank']]) {
+      let requested = false;
+      globalThis.fetch = async (_, options) => {
+        requested = true;
+        return reply(structured(requestData(options).sections, [bullet]));
+      };
+      const button = manualRoot.querySelector('.psh-reprocess');
+      button.click();
+      await until(() => requested && !button.disabled && button.textContent === 'Retry summary');
+      liveReport = '';
+      manualRoot.querySelector('[data-copy-failures]').click();
+      assert(liveReport.includes('bullet 1: ' + issue) && !liveReport.includes('private'), 'safe copied reason for ' + issue);
+      await pause();
+    }
+  } finally {
+    globalThis.fetch = beforeBulletChecks;
+    if (clipboardBeforeLive) Object.defineProperty(navigator, 'clipboard', clipboardBeforeLive);
+    else delete navigator.clipboard;
+  }
   settings.autoWorldLibrary = true;
   settings.retryOnce = true;
   const liveEffort = msg('effort-retry', 'Only the chosen creatures can enter the magical barrier during this encounter.');

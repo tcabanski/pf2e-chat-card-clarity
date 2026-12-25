@@ -269,6 +269,28 @@ test('safe diagnostics identify parsing, truncation and the precise model constr
   await report(wireReply([{ ...wire.sections[0], bullets: ['[LINK_9_PRIVATE]'] }, wire.sections[1]]), /bullet 1: unexpected placeholder 9/, /expected 1, actual 1/);
 });
 
+test('bullet diagnostics survive safe receipt and copy formatting without model text', async t => {
+  let bullet;
+  t.mock.method(globalThis, 'fetch', async () => response(JSON.stringify({ sections: [
+    wire.sections[0], { ...wire.sections[1], bullets: ['Safe', bullet] },
+  ] })));
+  for (const [text, issue] of [['private\ud800', 'malformed Unicode'], ['private' + 'x'.repeat(2042), 'too long'], [' \t ', 'blank']]) {
+    bullet = text;
+    await assert.rejects(requestSummary(content, { ...config, failureDiagnostics: true }), error => {
+      const receipt = JSON.parse(JSON.stringify(failureReceipt(error, 'cache', undefined, true)));
+      const copy = failureReason(receipt) + '\n' + failureStructure(receipt);
+      assert.equal(receipt.context.issue, issue);
+      assert.ok(copy.includes('bullet 2: ' + issue));
+      assert.match(copy, /section 1 \(Failure\).*\nStructure/);
+      if (issue === 'too long') assert.match(copy, /expected 2048, actual 2049/);
+      assert.doesNotMatch(copy + JSON.stringify(receipt), /private|synthetic|LINK_|Safe/);
+      receipt.context.issue = 'whitespace, Unicode or length';
+      assert.match(failureReason(receipt), /bullet 2: whitespace, Unicode or length/);
+      return true;
+    });
+  }
+});
+
 test('legacy failure details accept exact historical wording, not appended text', () => {
   const fallback = 'Unexpected interruption. Check job and provider activity before retrying.';
   for (const reason of [

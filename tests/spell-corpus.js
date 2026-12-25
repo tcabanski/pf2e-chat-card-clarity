@@ -1,6 +1,24 @@
 // Short paraphrased and synthetic examples, not rules references. Each expectation names a DOM
 // location and a mechanical distinction that must survive the round trip.
 export const spells = [
+  ['Blur', '<p>Gain @UUID[Item.Mist]{Concealment} for one round.</p>',
+    [['mechanics', ' \t[LINK_0_CONCEALMENT] for 1 round\u00a0 ']], [['li', 'Concealment for 1 round']]],
+  ['Call Spirit', '<p>Call a spirit within 30 feet unless warded. Attempt @Check[will]{Will}.</p>' +
+    '<p><b>Success</b> Remain calm.</p><p><b>Failure</b> Flee for one round.</p>',
+    [['mechanics', '  Call spirit within 30 ft.  ', '  > Unless warded ', 'Save: [CHECK_0_WILL]'],
+      ['outcome', 'Remain calm'], ['outcome', 'Flee 1 round']],
+    [['ul ul li', 'Unless warded'], ['li a', 'Will'], ['tbody tr:first-child td', 'Remain calm'], ['tbody tr:last-child td', 'Flee 1 round']]],
+  ['Far Sight', '<p>See only beyond 30 feet and below 300 feet.</p>',
+    [['restriction', 'Distance > 30 ft, < 300 ft']], [['li', 'Distance ＞ 30 ft, ＜ 300 ft']]],
+  ['Wish Market', '<p>Roll [[/r 1d4]]{Offer} once.</p>' +
+    '<table><thead><tr><th>1d4</th><th>Offer</th></tr></thead><tbody>' +
+    '<tr><td>1</td><td>Receive @UUID[Item.Key]{Key}</td></tr><tr><td>2</td><td>Pay silver</td></tr>' +
+    '<tr><td>3</td><td>Attempt @Check[will]{Will}</td></tr><tr><td>4</td><td>Roll again</td></tr></tbody></table>' +
+    '<p><b>Heightened (+1)</b> Add @Damage[1d6]{Fire}.</p>',
+    [['mechanics', 'Once: [ROLL_0_OFFER]'], ['outcome', '1 [LINK_1_KEY], 2 silver, 3 [CHECK_2_WILL], 4 reroll'],
+      ['heightening', '+[DAMAGE_3_FIRE]']],
+    [['li', 'Once: Offer'], ['thead th', '1d4'], ['tbody tr:first-child a', 'Key'], ['tbody tr:nth-child(2)', 'Pay silver'],
+      ['tbody tr:nth-child(3) a', 'Will'], ['tbody tr:last-child', 'Roll again'], ['li', 'Heightened (+1): +Fire']]],
   ['The Unseeing Blade Master',
     '<p>Sword masters tell of a path beyond sight.</p>' +
     '<p>If you Strike a foe you can see, the benefits end immediately. You must @UUID[Item.Atone]{Atone} before repeating the ritual.</p>' +

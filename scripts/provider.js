@@ -1,4 +1,4 @@
-import { effectiveSummaryPrompt, validateSummary, SummaryPlaceholderError, SummaryStructureError, sectionContext, safeHeading, safeKind, safeRole, linkedTitle } from './summary.js';
+import { effectiveSummaryPrompt, validateSummary, SummaryPlaceholderError, SummaryStructureError, sectionContext, safeHeading, safeKind, safeRole, linkedTitle, hasSourceTable } from './summary.js';
 
 const MAX_RESPONSE_BYTES = 128 * 1024;
 export const REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -85,7 +85,7 @@ export class ProviderAuthError extends ProviderError {
 }
 const number = value => Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 const pick = (value, keys) => Object.fromEntries(keys.flatMap(key => number(value?.[key]) === undefined ? [] : [[key, value[key]]]));
-const issues = ['not text', 'blank', 'whitespace, Unicode or length', 'invalid nesting', 'markup', 'control character',
+const issues = ['not text', 'blank', 'malformed Unicode', 'too long', 'outer whitespace', 'whitespace, Unicode or length', 'invalid nesting', 'markup', 'control character',
   'placeholder syntax', 'Markdown', 'missing', 'duplicate', 'unexpected', 'wrong section', 'duplicate ID', 'wrong ID'];
 const finishes = ['length', 'max_tokens', 'content_filter', 'tool_calls', 'function_call', 'error', 'unknown'];
 const known = (table, key) => typeof key === 'string' && Object.hasOwn(table, key);
@@ -298,7 +298,7 @@ export function transport(content) {
     });
     const linked = linkedTitle(section);
     return { id, kind, title: linked ? encode(linked) : title, text: encode(text), ...(group === undefined ? {} : { group }),
-      ...(Number.isSafeInteger(ordinal) ? { ordinal } : {}) };
+      ...(hasSourceTable(section) ? { table: true } : {}), ...(Number.isSafeInteger(ordinal) ? { ordinal } : {}) };
   });
   return { sections, context, map };
 }
@@ -312,6 +312,18 @@ function snapshotSections(sections, value) {
       expectedPlaceholders: sourceSlots(source.text),
       ...(Array.isArray(row?.bullets) ? { bullets: row.bullets.length, placeholders: row.bullets.reduce((n, b) => n + wireSlots(b), 0) } : {}) };
   });
+}
+
+// Keep the leading nesting marker. Only numeric bounds may use ASCII angles.
+function normalizeBullet(text) {
+  // trim() would also erase unsafe separators and format characters.
+  if (/[\v\f\u2028\u2029\ufeff]/.test(text)) return text;
+  const bullet = text.trim();
+  const prefix = bullet.startsWith('> ') ? '> ' : '';
+  const body = bullet.slice(prefix.length);
+  const operators = { '<': '＜', '>': '＞', '<=': '≤', '>=': '≥' };
+  return prefix + body.replace(/(?<![<>=])[<>]=?(?= *[+−-]?\d)/g, (op, index) =>
+    index === 0 && prefix && op.startsWith('>') ? op : operators[op]);
 }
 
 function decodeSummary(value, map, sections) {
@@ -329,7 +341,7 @@ function decodeSummary(value, map, sections) {
           issue, placeholder: index ? Number(index[1]) : undefined, actualSection: i,
           expected: source ? sourceSlots(source.text) : undefined, actual: entry.bullets.reduce((n, b) => n + wireSlots(b), 0) });
       }
-      return bullet.replace(/\[[^\[\]]*\]/g, token => map.get(token));
+      return normalizeBullet(bullet.replace(/\[[^\[\]]*\]/g, token => map.get(token)));
     }) };
   }) } : value;
   return validateSummary(decoded, sections, true);

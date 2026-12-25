@@ -36,20 +36,31 @@ try {
       .replace(/\[\[.+?\]\]\{([^}]+)\}/g, '<a class="inline-roll">$1</a>');
     const nodes = [...card.querySelectorAll('a')], original = [...card.childNodes];
     const originalHTML = card.innerHTML;
+    const table = card.querySelector('table');
+    const rowsBefore = [...card.querySelectorAll('tbody tr')];
+    let tableClicks = 0;
+    table?.addEventListener('click', () => tableClicks++);
     let direct = 0, bubbled = 0;
     nodes[0]?.addEventListener('click', () => direct++);
     const delegate = event => { if (event.target.closest('a') === nodes[0]) bubbled++; };
     card.addEventListener('click', delegate);
     const status = showSummary(card, content, saved);
-    check(status === (rows.some(([role]) => role === 'original') ? 'partial-original' : 'displayed'), status);
+    check(status === (table || rows.some(([role]) => role === 'original') ? 'partial-original' : 'displayed'), status);
     const view = card.querySelector('.psh-summary');
-    check(view.querySelectorAll('tbody tr').length === rows.filter(([role]) => role === 'outcome').length, 'degree count');
+    check(view.querySelectorAll('.psh-summary-outcomes tbody tr').length === saved.sections.filter(({ role }) => role === 'outcome').length, 'degree count');
     check(view.querySelectorAll('details').length === rows.filter(([role]) => role === 'choice').length, 'choice count');
     if (rows[0][0] === 'flavor') check(!view.textContent.includes(content.sections[0].text), 'intro omitted');
     for (const [selector, expected] of checks) {
       check([...view.querySelectorAll(selector)].some(n => n.textContent.includes(expected)), selector + ' missing ' + expected);
     }
     check(nodes.every(n => view.contains(n)), 'live controls');
+    if (table) {
+      check(view.querySelector('table') === table && table.tBodies[0].rows.length === 4 &&
+        rowsBefore.every((row, i) => table.tBodies[0].rows[i] === row), 'same authored table and rows');
+      check(!view.querySelector('caption, h4, .psh-summary-outcomes') && table.contains(nodes[1]) && table.contains(nodes[2]), 'no invented title or extracted links');
+      nodes[1].click();
+      check(tableClicks === 1, 'native table listener');
+    }
     const disclosures = [...view.querySelectorAll('details')];
     if (name === 'Dinosaur Form (synthetic)') {
       check(disclosures[0].querySelector('summary a') === nodes[0] && disclosures[0].querySelector('li a') === nodes[1] &&
@@ -110,11 +121,30 @@ try {
     check(document.activeElement === toggle && original.every(n => card.contains(n)), 'original and focus');
     check([...card.childNodes].filter(n => n !== toggle).every((n, i) => n === original[i]), 'same original roots');
     check([...card.querySelectorAll('a')].every((n, i) => n === nodes[i]), 'same original controls');
+    if (table) {
+      nodes[2].click();
+      check(tableClicks === 2 && table === card.querySelector('table'), 'original table listener');
+    }
     toggle.click();
+    if (table) check(view.contains(table) && table.contains(nodes[2]), 'table returns intact');
     check(nodes.every(n => view.contains(n)), 'restored controls');
     clearSummary(card);
     check(card.innerHTML === originalHTML && original.every((n, i) => card.childNodes[i] === n), 'identical cleanup');
     card.removeEventListener('click', delegate);
+    if (table) {
+      const old = structuredClone(saved);
+      old.sections[1] = { id: 1, role: 'mechanics', bullets: ['Flattened {{1}} {{2}}'] };
+      check(showSummary(card, content, old) === 'partial-original' && card.querySelector('table') === table &&
+        !card.textContent.includes('Flattened'), 'previously saved summaries retain the table');
+      clearSummary(card);
+      const wrapper = document.createElement('div');
+      wrapper.append(...table.childNodes);
+      table.replaceWith(wrapper);
+      const before = card.innerHTML;
+      let rejected = false;
+      try { showSummary(card, content, saved); } catch (error) { rejected = error instanceof TypeError; }
+      check(rejected && card.innerHTML === before, 'missing live table fails before moving nodes');
+    }
     if (name === 'Dinosaur Form (synthetic)') keyboardFixture = () => {
       card.innerHTML = originalHTML;
       card.style.width = '320px';

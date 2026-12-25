@@ -303,3 +303,6 @@ button.psh-summary-toggle:not(.psh-summary > button) { display: block; width: au
   white-space: normal;
   overflow-wrap: anywhere;
 }
+
+.psh-source-table { max-width: 100%; overflow-x: auto; }
+.psh-source-table:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
