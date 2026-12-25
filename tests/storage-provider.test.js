@@ -195,15 +195,19 @@ test('typed provider reasons, timeout bounds and metadata-only diagnostics', asy
   const debug = t.mock.method(console, 'debug', () => {});
   const detail = '<img src=x> hidden-server-detail synthetic-secret https://example.invalid';
   const cases = [
-    ...[401, 403, 400, 408, 429, 502].map((status, i) => [() => new Response(detail, { status, headers: { 'Retry-After': '3' } }), ['auth', 'auth', 'http', 'timeout', 'rate', 'server'][i], i >= 3, status]),
-    [() => { throw new Error(detail); }, 'network', true],
-    [() => new Response(detail), 'json', true],
-    [() => response('['), 'json', true],
-    [() => response('[]', 'length'), 'incomplete', true],
-    [() => new Response('x'.repeat(128 * 1024 + 1)), 'oversized', true],
-    [() => response(JSON.stringify([detail])), 'structure', true],
+    ...[401, 403, 400, 408, 429, 502].map((status, i) => [() => new Response(detail, { status, headers: { 'Retry-After': '3' } }), ['auth', 'auth', 'http', 'timeout', 'rate', 'server'][i], i >= 3, status, status, ['denied access', 'denied access', 'rejected the request', 'reported a request timeout', 'rate limit', 'server error'][i]]),
+    [() => { throw new Error(detail); }, 'network', true, undefined, undefined, 'Fetch failed without an HTTP response'],
+    [() => new Response(new ReadableStream({ start(stream) { stream.error(new Error(detail)); } })), 'network', true, undefined, 200, 'response could not be read'],
+    [() => new Response(detail), 'json', true, undefined, 200, 'Malformed provider response JSON'],
+    [() => response('['), 'json', true, undefined, 200, 'Malformed model JSON'],
+    [() => response('[]', 'length'), 'incomplete', true, undefined, 200, 'incomplete or truncated'],
+    [() => Response.json({ choices: [{}] }), 'incomplete', true, undefined, 200, 'missing text'],
+    [() => response(' '), 'incomplete', true, undefined, 200, 'empty completion message'],
+    [() => Response.json({ choices: [] }), 'structure', true, undefined, 200, 'missing a completion choice'],
+    [() => new Response('x'.repeat(128 * 1024 + 1)), 'oversized', true, undefined, 200, 'exceeded the size limit'],
+    [() => response(JSON.stringify([detail])), 'structure', true, undefined, 200, 'sections array'],
   ];
-  for (const [handler, category, retryable, status] of cases) {
+  for (const [handler, category, retryable, status, observed, label] of cases) {
     send = handler;
     await assert.rejects(requestSummary(content, { ...config, debugLogging: true }), error => {
       assert.ok(error instanceof ProviderError);
@@ -211,7 +215,12 @@ test('typed provider reasons, timeout bounds and metadata-only diagnostics', asy
       assert.equal(error.status, status);
       assert.equal(error.retryable, retryable);
       if (status === 429) assert.equal(error.retryAfter, 3000);
-      assert.doesNotMatch(safeReason(error), /<|hidden-server-detail|synthetic-secret|https:\/\//);
+      const reason = safeReason(error);
+      assert.equal(error.observedStatus, observed);
+      assert.equal(/^HTTP (\d+):/.exec(reason)?.[1], observed?.toString());
+      assert.ok(reason.includes(label), reason);
+      assert.match(reason, /\(\d+ ms\)$/);
+      assert.doesNotMatch(reason, /<|hidden-server-detail|synthetic-secret|https:\/\/|CORS|network permission/i);
       return true;
     });
   }
@@ -224,6 +233,46 @@ test('typed provider reasons, timeout bounds and metadata-only diagnostics', asy
   send = () => response(JSON.stringify(wire));
   await requestSummary(content, config);
   assert.equal(debug.mock.callCount(), cases.length);
+  send = () => Response.json({ usage: { prompt_tokens: 1, completion_tokens: 1 } });
+  await assert.rejects(requestSummary(content, { ...config, onUsage() { throw new Error(detail); } }), error => {
+    assert.match(safeReason(error), /^HTTP 200: Unexpected interruption\. Check job and provider activity before retrying\. \(\d+ ms\)$/);
+    return true;
+  });
+});
+
+test('model validation reports fixed subreasons without changing accepted summaries', async t => {
+  const [first, second] = wire.sections;
+  let result;
+  const fetch = t.mock.method(globalThis, 'fetch', async () => response(JSON.stringify(result)));
+  await assert.rejects(requestSummary({ ...content, context: [] }, config), error => {
+    assert.equal(safeReason(error), 'Spell input was invalid before sending. Check the original spell.');
+    assert.equal(error.retryable, true);
+    return true;
+  });
+  assert.equal(fetch.mock.callCount(), 0);
+  for (const [entries, label] of [
+    [[first], /section count/],
+    [[{ ...first, extra: 'hidden-server-detail' }, second], /section fields/],
+    [[{ ...first, id: 'hidden-server-detail' }, second], /section ID/],
+    [[{ ...first, bullets: null }, second], /bullet list/],
+    [[{ ...first, bullets: [11] }, second], /bullet text/],
+    [[{ ...first, bullets: ['<b>hidden-server-detail</b>'] }, second], /Unsafe model output/],
+    [[{ ...first, bullets: [''] }, second], /output is empty/],
+    [[{ ...first, bullets: ['No token.'] }, second], /1 missing, 0 duplicate, 0 unexpected/],
+  ]) {
+    result = { sections: entries };
+    await assert.rejects(requestSummary(content, config), error => {
+      const reason = safeReason(error);
+      assert.match(reason, label);
+      assert.match(reason, /^HTTP 200: .* \(\d+ ms\)$/);
+      assert.doesNotMatch(reason, /hidden-server-detail|LINK_0|synthetic-secret/);
+      return true;
+    });
+  }
+  result = wire;
+  assert.deepEqual(await requestSummary(content, config), value);
+  result = { original: true };
+  assert.deepEqual(await requestSummary(content, config), result);
 });
 
 test('provider cancels and times out without exposing abort reasons', async t => {
@@ -234,4 +283,23 @@ test('provider cancels and times out without exposing abort reasons', async t =>
   controller.abort(new Error('synthetic-secret'));
   await assert.rejects(requestSummary(content, config, controller.signal), /cancelled/);
   assert.equal(fetch.mock.callCount(), 0);
+
+  const timeout = new AbortController(), cancel = new AbortController();
+  AbortSignal.timeout.mock.mockImplementation(() => timeout.signal);
+  fetch.mock.mockImplementation(async () => {
+    (timeout.signal.aborted ? cancel : timeout).abort(new Error('synthetic-secret'));
+    return new Response('hidden-server-detail', { status: 429 });
+  });
+  for (const label of [/Local request timed out/, /request cancelled/]) {
+    await assert.rejects(requestSummary(content, config, cancel.signal), error => {
+      assert.equal(error.status, undefined, 'observing 429 after abort must not activate rate-limit retry');
+      const reason = safeReason(error);
+      assert.match(reason, label);
+      assert.match(reason, /^HTTP 429: .* \(\d+ ms\)$/);
+      assert.doesNotMatch(reason, /synthetic-secret|hidden-server-detail/);
+      return true;
+    });
+    // Second request tests caller abort, not the first request's local timeout.
+    AbortSignal.timeout.mock.mockImplementation(() => new AbortController().signal);
+  }
 });

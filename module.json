@@ -2,14 +2,14 @@
   "id": "pf2e-chat-card-clarity",
   "title": "PF2e Chat Card Clarity",
   "description": "PF2e spell chat summaries from a private world Spell Library, with optional AI generation and player sharing.",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "compatibility": { "minimum": "14", "verified": "14", "maximum": "14" },
   "relationships": {
     "systems": [{ "id": "pf2e", "type": "system", "compatibility": { "minimum": "8.0.0", "maximum": "8.999.999", "verified": "8.7.2" } }]
   },
   "esmodules": ["scripts/main.js"],
   "styles": ["styles/highlighter.css"],
-  "url": "https://github.com/tcabanski/pf2e-chat-card-clarity/releases/tag/v0.8.1",
+  "url": "https://github.com/tcabanski/pf2e-chat-card-clarity/releases/tag/v0.8.2",
   "manifest": "https://raw.githubusercontent.com/tcabanski/pf2e-chat-card-clarity/main/module.json",
-  "download": "https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.8.1/module.zip"
+  "download": "https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.8.2/module.zip"
 }

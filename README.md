@@ -1,4 +1,4 @@
-# PF2e Chat Card Clarity — v0.8.1
+# PF2e Chat Card Clarity — v0.8.2
 
 Spell chat cards can show a short combat reference without modifying the chat message or removing PF2e rolls, links, and controls. For **Foundry VTT v14** and **PF2e 8.x** (integration based on 8.7.2). Summaries live in one private compendium per world. An AI provider is optional: reading, importing, exporting, and inventory scans do not call one.
 
@@ -6,7 +6,7 @@ Spell chat cards can show a short combat reference without modifying the chat me
 
 1. **While still on v0.7**, finish or cancel outstanding jobs. Wait for any in-flight requests to settle. Turn off automatic requests.
 2. Open **Spell Cache → Cache tools → Export JSON**. Export from the location holding your summaries. For browser-local data, use the original browser profile and Foundry origin. For shared data, use the existing authorized v0.7 setup to export. If you used both, keep both files and review which export should win for matching hashes before importing. Treat the files as private.
-3. Install v0.8.1, then enable it in the destination PF2e world. Once published, use the [v0.8.1 manifest](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.8.1/module.json) in **Setup → Add-on Modules → Install Module**. A fresh installation can skip the export and import steps.
+3. Install v0.8.2, then enable it in the destination PF2e world. Once published, use the [v0.8.2 manifest](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.8.2/module.json) in **Setup → Add-on Modules → Install Module**. A fresh installation can skip the export and import steps.
 4. On a GM browser, enable **Manage summaries in this GM session** in **Configure Settings → PF2e Chat Card Clarity**. Open **Spell Library → Import JSON**. Choose the v4 export, review added/replaced/unchanged counts, then confirm. Check the result and a known card. If a write could not be verified, review the library and re-import the same file; already-applied entries will be counted as unchanged.
 5. A v0.7 v4 export can mix portable `s4:` entries with legacy-only `s3:` entries. Import validates the whole file, counts valid legacy entries as skipped, and stores only the `s4:` entries. Invalid records or older file formats are rejected. Keep the original export; v0.8 does not convert old hashes.
 6. No old database, replica, credentials, or unfinished jobs are migrated or deleted. Installing this module does **not** stop or change the separately hosted v0.7 service. If you want AI, review the browser provider and limits; enter a key for the intended endpoint if needed. The new **Request AI results for new spells** setting starts **off**, even if an older version had automatic requests enabled.
@@ -30,7 +30,9 @@ Spell chat cards can show a short combat reference without modifying the chat me
 2. **Current activity** reports scanned or finished counts, saved, failed, skipped, remaining, uncertain requests, and time/cost information when available. Closing the window is safe; **keep the Foundry tab open** to continue a job. Jobs and their checkpoints live in the processing browser; saved results are already in the world. Closing the tab or reloading interrupts browser work. Reopen the library to review and explicitly resume or retry. An uncertain request may have been charged; it won't be replayed automatically. Pause or cancel stops new calls; already-sent requests and in-flight saves can finish. A GM handoff cannot guarantee exactly-once billing for requests already sent.
 3. **Configure Processing Limits** controls timeout (default 60 seconds), parallel requests (default 2), bounded retries, and optional per-job rate, token, estimated USD, and elapsed-time limits. Enter both token prices to use a cost cap. These budgets are not hard billing limits: even one request may exceed the budget, and usage and estimated cost depend on provider reporting. Use provider-side limits as well.
 
-For current or older jobs with failures, the elected GM can choose **Copy failure details** without opening the failure preview. It copies every failed or uncertain spell and its safe reason, even when only 20 are previewed. If the browser blocks clipboard access, press **Ctrl+C** or **Cmd+C** to copy the selected text. Copying does not share the report or retry requests. Existing v0.8.0 jobs remain available in the same browser.
+**Failure details** and **Copy failure details** use the same per-spell reasons for current and older jobs. In v0.8.2, new failures show the final request's elapsed time when known and its HTTP status when observed, including HTTP 200 if the reply is malformed or invalid. Reports omit provider bodies and credentials. A fetch failure without an HTTP response cannot identify the cause; an uncertain request may already have been charged and requires explicit retry. Older entries keep their recorded reasons, and checkpoint recovery cannot fill in missing status or timing.
+
+The elected GM can copy every failed or uncertain spell without opening the preview, even when only 20 are previewed. If clipboard access is blocked, press **Ctrl+C** or **Cmd+C** to copy the selected text. Copying does not share the report or retry requests.
 
 ## Local checks and build
 
@@ -39,7 +41,7 @@ Node.js 22+, Python 3.10+, and an installed Chromium for the browser checks (`CH
 ```sh
 npm test
 node tests/browser-check.mjs
-python3 tools/build.py --version 0.8.1
+python3 tools/build.py --version 0.8.2
 bash -n tools/release.sh
 git diff --check
 ```

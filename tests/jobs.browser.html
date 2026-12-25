@@ -173,7 +173,8 @@ try {
   settings.retryOnce = true;
   failNetwork = true;
   const ambiguous = await submit(await scan());
-  assert((await state(ambiguous.id, 'uncertain')).uncertain === 1, 'ambiguous charge marked uncertain');
+  const network = await state(ambiguous.id, 'uncertain');
+  assert(network.uncertain === 1 && /^Fetch failed without an HTTP response\..* \(\d+ ms\) Charge is unknown\. Retry explicitly\.$/.test(network.failures[0].reason), 'network error has timing but no invented HTTP status or raw exception');
   failNetwork = false;
   await wait(400);
   assert(calls === 5, 'no automatic ambiguous replay');
@@ -218,7 +219,8 @@ try {
     tx.oncomplete = resolve; tx.onabort = reject;
   });
   connection.close();
-  assert((await state(crashed, 'uncertain')).uncertain === 1, 'restart does not replay in-flight call');
+  const recovered = await state(crashed, 'uncertain');
+  assert(recovered.uncertain === 1 && recovered.failures[0].reason === 'Checkpoint recovery found an unfinished request. Check provider activity. Charge is unknown. Retry explicitly.', 'recovery has its own reason without invented status or time');
   assert(calls === 9, 'restart requires explicit retry');
 
   // Explicit retry resolves the interrupted hash without replaying the completed checkpoints.
@@ -235,6 +237,7 @@ try {
   await wait(150);
   release(); paidGate = null;
   await until(async () => { const job = await get(changed.id); return job?.uncertain === 2 && job.pending === 1; });
+  assert((await get(changed.id)).failures.every(({ reason }) => /^HTTP 200: Processing permission or settings changed\..* \(\d+ ms\) Charge is unknown\. Retry explicitly\.$/.test(reason)), 'settings change retains the observed status without changing cancellation accounting');
   await wait(300);
   assert(calls === 12, 'changed settings stop remaining paid work');
 

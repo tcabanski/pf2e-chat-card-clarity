@@ -10,7 +10,9 @@ const BATCH = 100;
 const hashPattern = /^s4:[a-f0-9]{64}$/;
 const setting = name => game.settings.get(ID, name);
 const changed = 'Processing permission or settings changed. Resume explicitly.';
-const interrupted = 'Interrupted provider request; charge is unknown. Retry explicitly.';
+const retryWarning = 'Charge is unknown. Retry explicitly.';
+const interrupted = `Interrupted provider request. ${retryWarning}`;
+const recovered = `Checkpoint recovery found an unfinished request. Check provider activity. ${retryWarning}`;
 const cacheFailure = 'Spell Library could not be read or written. Check compendium ownership and unlock it, then resume.';
 const active = state => state === 'pending' || state === 'running';
 const settling = item => item.state === 'calling' || item.settling === true;
@@ -390,7 +392,8 @@ async function work(key, job, entry, context) {
       return;
     }
     if (!authorized || ['timeout', 'network', 'server', 'cancelled'].includes(category) || !(failure instanceof ProviderError)) {
-      item.state = 'uncertain'; item.reason = interrupted;
+      item.state = 'uncertain';
+      item.reason = `${safeReason(failure, 'unexpected', !authorized ? 'changed' : undefined)} ${retryWarning}`;
       if (active(row.state)) stop(row, 'uncertain', authorized ? interrupted : changed);
       return;
     }
@@ -422,7 +425,7 @@ async function recover(key) {
       for (const item of job.items) delete item.settling;
       if (!active(job.state) && !calling.length) { store.put(job); continue; }
       for (const item of calling) {
-        item.state = 'uncertain'; item.reason = interrupted;
+        item.state = 'uncertain'; item.reason = recovered;
         // A crash loses reported usage; retain an estimate, never claim known zero.
         account(job, null, item.estimate ?? { inputTokens: 0, outputTokens: 8192 }, job.prices ?? { inputPrice: 0, outputPrice: 0 });
         delete item.estimate;

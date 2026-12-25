@@ -6,7 +6,6 @@
 <script type="module">
 import { worldFixture } from './world-fixture.js';
 import { ID, cache, initSharing, startSharing, isDesignatedGM } from '../scripts/runtime.js';
-import { ProviderError, safeReason } from '../scripts/provider.js';
 import { spellContent } from '../scripts/content.js';
 const assert = (condition, description) => { if (!condition) throw new Error(description); };
 const until = async predicate => {
@@ -29,12 +28,14 @@ const { CacheMenu } = await import('../scripts/menu.js');
 const pack = 'pf2e.spells-srd';
 const spell = (id, value) => ({ id, pack, type: 'spell', name: `Synthetic spell ${id}`, system: { description: { value } } });
 const one = spell('one', '<p>Only silver doors open.</p>'), another = spell('two', '<p>Only glass doors open.</p>');
-let releaseScan, scanGate, releasePaid, paidGate, calls = 0;
+let releaseScan, scanGate, releasePaid, paidGate, failureStatus, calls = 0;
+const privateDetail = '<b>fake-private-body</b> https://synthetic.invalid/path fake-provider-key abcdef0123456789';
 game.packs.set(pack, { collection: pack, getIndex: async () => [one, another], getDocument: async id => [one, another].find(doc => doc.id === id), async getDocuments() { if (scanGate) await scanGate; return [one, another]; } });
 globalThis.fetch = async url => {
   assert(url === settings.providerUrl, 'only fake provider endpoint allowed');
   calls++;
   if (paidGate) await paidGate;
+  if (failureStatus) return new Response(privateDetail, { status: failureStatus });
   return Response.json({ choices: [{ message: { content: '{"original":true}' }, finish_reason: 'stop' }] });
 };
 const mount = async () => {
@@ -113,7 +114,7 @@ try {
   assert(!app.element.querySelector('[data-failure-details]'), 'successful job has no failure controls');
 
   // Seed v0.8.0-style checkpoints beside the completed job, without making more requests.
-  const failedReason = safeReason(new ProviderError('placeholders', 400, 0, { missing: 2, duplicate: 0, unexpected: 1 }));
+  const failedReason = 'HTTP 400: Invalid model placeholders. Check the model and prompt settings. (2 missing, 0 duplicate, 1 unexpected).';
   const uncertainReason = 'Interrupted provider request; charge unknown. Retry explicitly.';
   const failedItems = Array.from({ length: 21 }, (_, i) => ({ name: `Synthetic spell ${i + 1}`, state: 'failed', reason: failedReason }));
   const uncertain = { name: '<b>Synthetic\nspell 22</b>\u202e https://synthetic.invalid/path s4:' + 'a'.repeat(64), state: 'uncertain', reason: uncertainReason };
@@ -135,7 +136,7 @@ try {
   const expected = [...failedItems.map(({ name }) => `Failed — ${name}: ${failedReason}`), `Uncertain — Synthetic spell 22: ${uncertainReason}`].join('\n');
   const copyControl = '[data-copy-failures]';
   const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
-  let copied, resolveCopy, rejectCopy, failureMarkup;
+  let copied, resolveCopy, rejectCopy;
   const stubClipboard = value => Object.defineProperty(navigator, 'clipboard', { configurable: true, value });
   try {
     stubClipboard({ writeText(value) { copied = value; return new Promise(resolve => { resolveCopy = resolve; }); } });
@@ -151,7 +152,6 @@ try {
     const fallback = panel.querySelector('textarea');
     await until(() => !fallback.hidden);
     assert(fallback.readOnly && fallback.getAttribute('aria-label') && fallback.value === expected && document.activeElement === fallback && fallback.selectionStart === 0 && fallback.selectionEnd === expected.length && feedback.textContent.includes('Ctrl+C or Cmd+C'), 'denied write offers labeled, preselected manual copy');
-    failureMarkup = panel.outerHTML;
 
     find('job-panel').open = true;
     await until(() => find('jobs').querySelector(copyControl));
@@ -176,6 +176,41 @@ try {
     if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
     else delete navigator.clipboard;
   }
+  await close(app);
+  app = await mount();
+  find('quantity').value = 'custom';
+  find('custom').value = 1;
+  const actualReports = [];
+  for (const status of [200, 502]) {
+    failureStatus = status;
+    await until(() => !app.element.querySelector('[data-do="overwrite"]').disabled);
+    press('overwrite');
+    const previewLine = () => find('active-job').querySelector('[data-failure-details] li');
+    await until(() => previewLine()?.textContent.includes(`HTTP ${status}:`));
+    const report = previewLine().textContent;
+    assert(status === 200 ? /^Failed — Synthetic spell \w+: HTTP 200: Malformed provider response JSON.* \(\d+ ms\)$/.test(report)
+      : /^Uncertain — Synthetic spell \w+: HTTP 502: Provider server error.* \(\d+ ms\) Charge is unknown\. Retry explicitly\.$/.test(report), 'actual per-spell diagnostic includes response status, duration and correct retry guidance');
+    assert(!/fake-private-body|synthetic\.invalid|fake-provider-key|abcdef0123456789|<b>/.test(report), 'actual report excludes raw provider content');
+    actualReports.push(report);
+  }
+  await close(app);
+  app = await mount();
+  find('job-panel').open = true;
+  try {
+    stubClipboard({ writeText: async value => { copied = value; } });
+    for (const [container, report] of [[find('active-job'), actualReports[1]], [find('jobs'), actualReports[0]]]) {
+      await until(() => [...container.querySelectorAll('[data-failure-details] li')].some(li => li.textContent === report));
+      const line = [...container.querySelectorAll('[data-failure-details] li')].find(li => li.textContent === report);
+      line.closest('details').open = true;
+      line.closest('[data-failure-details]').querySelector(copyControl).click();
+      assert(copied === report, 'checkpointed preview and copy match after reopening, for current and older jobs');
+    }
+  } finally {
+    if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+    else delete navigator.clipboard;
+  }
+  const failureMarkup = find('active-job').querySelector('[data-failure-details]').outerHTML;
+  assert(calls === 3 && server.writes === 3, 'failure reporting does not replay requests or replace saved summaries');
   await close(app);
 
   // A fresh document realm with a different GM, independent module state and no provider.
@@ -214,7 +249,7 @@ try {
       copy.focus();
       assert(doc.activeElement === copy && copy.getBoundingClientRect().width <= scrolling.clientWidth, `copy fits and takes focus at ${width}px ${theme}`);
       doc.querySelector('[data-failure-details] details').open = true;
-      manual.value = expected; manual.focus(); manual.select();
+      manual.hidden = false; manual.value = actualReports[1]; manual.focus(); manual.select();
       assert(doc.activeElement === manual && scrolling.scrollWidth <= scrolling.clientWidth, `open preview and manual copy fit at ${width}px ${theme}`);
       const bottom = doc.querySelector('[data-do="overwrite"]');
       bottom.disabled = false; bottom.closest('details').open = true;

@@ -17,6 +17,14 @@ export class SummaryPlaceholderError extends TypeError {
   }
 }
 
+export class SummaryStructureError extends TypeError {
+  constructor(detail) {
+    super('Invalid spell summary structure.');
+    this.detail = detail;
+  }
+}
+const invalidSummary = detail => { throw new SummaryStructureError(detail); };
+
 function exactKeys(value, keys) {
   return value && typeof value === 'object' && !Array.isArray(value)
     && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
@@ -46,29 +54,31 @@ function descriptive(section, sections) {
 
 export function validateSummary(value, sections) {
   if (exactKeys(value, ['original']) && value.original === true) return value;
-  if (!exactKeys(value, ['sections']) || !Array.isArray(value.sections) || !value.sections.length
-    || value.sections.length > 256) invalid();
-  if (sections !== undefined && (!Array.isArray(sections) || sections.length !== value.sections.length)) invalid();
+  if (!exactKeys(value, ['sections']) || !Array.isArray(value.sections)) invalidSummary('sectionsShape');
+  if (!value.sections.length || value.sections.length > 256
+    || sections !== undefined && (!Array.isArray(sections) || sections.length !== value.sections.length)) invalidSummary('sectionCount');
   let total = 0;
   const actual = [];
   const expected = [];
   for (let i = 0; i < value.sections.length; i++) {
     const entry = value.sections[i];
-    if (!exactKeys(entry, ['id', 'bullets']) || entry.id !== i || !Array.isArray(entry.bullets)
-      || (total += entry.bullets.length) > 256) invalid();
+    if (!exactKeys(entry, ['id', 'bullets'])) invalidSummary('sectionShape');
+    if (entry.id !== i) invalidSummary('sectionId');
+    if (!Array.isArray(entry.bullets) || (total += entry.bullets.length) > 256) invalidSummary('bulletList');
     let hasParent = false;
     for (const bullet of entry.bullets) {
-      if (typeof bullet !== 'string' || !bullet || bullet !== bullet.trim() || !bullet.isWellFormed() || bullet.length > 2048) invalid();
+      if (typeof bullet !== 'string' || bullet !== bullet.trim() || !bullet.isWellFormed() || bullet.length > 2048) invalidSummary('bulletText');
       const nested = bullet.startsWith('> ');
       const body = nested ? bullet.slice(2) : bullet;
-      if ((nested && !hasParent) || !body || body !== body.trim()
-        || /[\x00-\x1f<>]|@[\w-]+\[|\[\[/.test(body) || /[{}\[\]]|\b[A-Z][A-Z_]*_\d+_[A-Z0-9_]+\b/i.test(body.replace(/\{\{\d+\}\}/g, ''))
-        || /^(?:#{1,6} |[-*+] |\d+[.)] )|`|\*\*|__|\]\(/.test(body)) invalid();
+      if (!body) invalidSummary('empty');
+      if ((nested && !hasParent) || body !== body.trim()) invalidSummary('bulletText');
+      if (/[\x00-\x1f<>]|@[\w-]+\[|\[\[/.test(body) || /[{}\[\]]|\b[A-Z][A-Z_]*_\d+_[A-Z0-9_]+\b/i.test(body.replace(/\{\{\d+\}\}/g, ''))
+        || /^(?:#{1,6} |[-*+] |\d+[.)] )|`|\*\*|__|\]\(/.test(body)) invalidSummary('unsafe');
       if (!nested) hasParent = true;
     }
     actual.push(entry.bullets.flatMap(ids));
     if (sections !== undefined) {
-      if (sections[i]?.id !== i || typeof sections[i].text !== 'string') invalid();
+      if (sections[i]?.id !== i || typeof sections[i].text !== 'string') invalidSummary('sourceMismatch');
       expected.push(ids(sections[i].text));
     }
   }
@@ -78,9 +88,9 @@ export function validateSummary(value, sections) {
   checkIds(flattened, flattened.map((_, i) => `{{${i}}}`));
   if (sections !== undefined) {
     actual.forEach((tokens, i) => checkIds(tokens, expected[i]));
-    if (value.sections.some((entry, i) => !entry.bullets.length && !descriptive(sections[i], sections))) invalid();
+    if (value.sections.some((entry, i) => !entry.bullets.length && !descriptive(sections[i], sections))) invalidSummary('emptySection');
   }
-  if (!total) invalid();
+  if (!total) invalidSummary('empty');
   return value;
 }
 
