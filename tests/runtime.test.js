@@ -261,7 +261,7 @@ test('Foundry settings and hooks register only on supported version, with opt-in
     assert.equal(settings.get('summaryPromptOverride').scope, 'client');
     assert.equal(settings.get('summaryPromptOverride').name, 'Summary prompt');
     assert.equal(settings.get('summaryPromptOverride').default, '');
-    for (const [name, value] of [['requestTimeout', 60], ['retryOnce', true], ['debugLogging', false]]) {
+    for (const [name, value] of [['requestTimeout', 60], ['retryOnce', true], ['debugLogging', false], ['failureDiagnostics', false]]) {
       assert.equal(settings.get(name).default, value);
       assert.equal(settings.get(name).scope, 'client');
     }
@@ -278,7 +278,7 @@ test('Foundry settings and hooks register only on supported version, with opt-in
       ['cache', 'Open Spell Library', true], ['limits', 'Configure Processing Limits', true], ['provider', 'Configure AI Provider', true]
     ]);
     assert.equal(menus.find(menu => menu.key === 'cache').type, (await import('../scripts/menu.js')).CacheMenu);
-    for (const key of ['providerUrl', 'model', 'reasoningEffort', 'summaryPromptOverride', 'requestTimeout', 'retryOnce', 'concurrency', 'rpm', 'maxTokens', 'maxCost', 'inputPrice', 'outputPrice', 'maxMinutes']) {
+    for (const key of ['providerUrl', 'model', 'reasoningEffort', 'summaryPromptOverride', 'requestTimeout', 'retryOnce', 'failureDiagnostics', 'concurrency', 'rpm', 'maxTokens', 'maxCost', 'inputPrice', 'outputPrice', 'maxMinutes']) {
       assert.equal(settings.get(key).config, false, key);
     }
     assert.equal(on.has('renderChatMessageHTML'), true);

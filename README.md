@@ -1,8 +1,14 @@
-# PF2e Chat Card Clarity — v0.9.1
+# PF2e Chat Card Clarity — v0.9.2
 
 Spell chat cards can show a short combat reference without modifying the chat message or removing PF2e rolls, links, and controls. For **Foundry VTT v14** and **PF2e 8.x** (integration based on 8.7.2). Summaries live in one private compendium per world. An AI provider is optional: reading, importing, exporting, and inventory scans do not call one.
 
-## What changes in v0.9.1
+## What changes in v0.9.2
+
+Titled options render as disclosures whether the source uses paragraphs or lists. Ordered options and random results keep their numbers; the rules for choosing or rolling stay visible outside the options. **Show original** still restores the original text and native PF2e controls.
+
+**Upgrading from v0.9.1:** Pause or finish jobs and let in-flight requests settle before updating. Existing settings, saved summaries, description hashes, and job checkpoints are kept. Nothing is regenerated or resumed automatically. A previously rejected spell can be retried explicitly; provider charges may apply.
+
+## What changed in v0.9.1
 
 Bulk jobs refill each slot as it finishes instead of waiting for a batch. The shared **Concurrent requests** setting supports 1–32 requests and defaults to 4 when unset. Progress shows active capacity, an expandable list of active spells, measured processing rate, and an estimate when enough work has finished.
 
@@ -22,7 +28,7 @@ Only an explicitly classified, untitled introductory paragraph without controls 
 
 1. **While still on v0.7**, finish or cancel outstanding jobs. Wait for any in-flight requests to settle. Turn off automatic requests.
 2. Open **Spell Cache → Cache tools → Export JSON**. Export from the location holding your summaries. For browser-local data, use the original browser profile and Foundry origin. For shared data, use the existing authorized v0.7 setup to export. If you used both, keep both files and review which export should win for matching hashes before importing. Treat the files as private.
-3. Install v0.9.1, then enable it in the destination PF2e world. Once published, use the [v0.9.1 manifest](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.9.1/module.json) in **Setup → Add-on Modules → Install Module**. A fresh installation can skip the export and import steps.
+3. Install v0.9.2, then enable it in the destination PF2e world. Once published, use the [v0.9.2 manifest](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.9.2/module.json) in **Setup → Add-on Modules → Install Module**. A fresh installation can skip the export and import steps.
 4. On a GM browser, enable **Manage summaries in this GM session** in **Configure Settings → PF2e Chat Card Clarity**. Open **Spell Library → Import JSON**. Choose the v4 export, review added/replaced/unchanged counts, then confirm. Check the result and a known card. If a write could not be verified, review the library and re-import the same file; already-applied entries will be counted as unchanged.
 5. A v0.7 v4 export can mix portable `s4:` entries with legacy-only `s3:` entries. Import validates the whole file, counts valid legacy entries as skipped, and stores only the `s4:` entries. Invalid records or older file formats are rejected. Keep the original export; v0.9 does not convert old hashes.
 6. No old database, replica, credentials, or unfinished jobs are migrated or deleted. Installing this module does **not** stop or change the separately hosted v0.7 service. If you want AI, review the browser provider and limits; enter a key for the intended endpoint if needed. The new **Request AI results for new spells** setting starts **off**, even if an older version had automatic requests enabled.
@@ -46,9 +52,11 @@ Only an explicitly classified, untitled introductory paragraph without controls 
 2. **Current activity** reports scanned or finished counts, saved, failed, skipped, remaining, uncertain requests, and time/cost information when available. Closing the window is safe; **keep the Foundry tab open** to continue a job. Jobs and their checkpoints live in the processing browser; saved results are already in the world. Closing the tab or reloading interrupts browser work. Reopen the library to review and explicitly resume or retry. An uncertain request may have been charged; it won't be replayed automatically. Pause or cancel stops new calls; already-sent requests and in-flight saves can finish. A GM handoff cannot guarantee exactly-once billing for requests already sent.
 3. **Configure Processing Limits** controls timeout (default 60 seconds), concurrent requests (1–32, default 4), bounded retries, and per-job rate and budget settings. Token, estimated USD and elapsed-time budgets are soft stop thresholds, not billing caps. Before each new paid request the job checks usage and time accounted so far. All in-flight requests can finish, save and add charges past a limit. Enter both token prices to use a cost budget; missing provider usage stops jobs with a token or cost budget. Use provider-side spending limits if you need a hard cap.
 
-**Failure details** and **Copy failure details** use the same per-spell reasons for current and older jobs. Since v0.8.2, new failures show the final request's elapsed time when known and its HTTP status when observed, including HTTP 200 if the reply is malformed or invalid. Reports omit provider bodies and credentials. A fetch failure without an HTTP response cannot identify the cause; an uncertain request may already have been charged and requires explicit retry. Older entries keep their recorded reasons, and checkpoint recovery cannot fill in missing status or timing.
+**Failure details** identifies the failed stage and rule, with section or bullet numbers, expected and actual values, and HTTP status and elapsed time when known. Parse failures report length and an offset when available; incomplete replies can report the finish category and token counts. A fetch failure without an HTTP response cannot identify the cause; an uncertain request may already have been charged and requires explicit retry. Older receipts cannot supply missing context.
 
-The elected GM can copy every failed or uncertain spell without opening the preview, even when only 20 are previewed. If clipboard access is blocked, press **Ctrl+C** or **Cmd+C** to copy the selected text. Copying does not share the report or retry requests.
+The elected GM can use **Copy failure details** on a failed chat card or for every failed or uncertain spell in a bulk job, even when only 20 are previewed. If clipboard access is blocked, press **Ctrl+C** or **Cmd+C** to copy the selected text. Copying does not send a report or retry requests.
+
+Enable **Detailed failure reports** under **Configure Processing Limits** to include up to 16 section IDs, kinds, roles, and bullet and placeholder counts in **Copy failure details** for new failures. It is off by default and sends no extra requests. Live receipts are session-local; bulk receipts stay with that browser's job checkpoints. Disabling stops collection and omits that detail from subsequent copies; it doesn't erase older checkpoints or clipboard contents. No diagnostic structure goes to the console, players or Spell Library exports, and no report includes spell rules, prompts, raw provider text, URLs or keys.
 
 ## Local checks and build
 
@@ -57,12 +65,12 @@ Node.js 22+, Python 3.10+, and an installed Chromium for the browser checks (`CH
 ```sh
 npm test
 node tests/browser-check.mjs
-python3 tools/build.py --version 0.9.1
+python3 tools/build.py --version 0.9.2
 bash -n tools/release.sh
 git diff --check
 ```
 
-The offline corpus uses 32 named synthetic examples. Node checks provider decoding, rejected decisions and v4 transfers between simulated worlds. The browser suite also checks the rendered rules, live control identity, toggle focus and layout at 320, 390 and 960 pixels.
+The offline corpus uses named synthetic examples, including paragraph choices and ordered d6 results. Node checks provider decoding, rejected decisions and v4 transfers between simulated worlds. The browser suite also checks the rendered rules, live control identity, toggle focus and layout at 320, 390 and 960 pixels.
 
 For optional manual review, leave automatic requests off and open previously saved cards in chat history. Compare the summary and original, especially negations, traits, linked exceptions and degree effects. Tab to disclosures and the original toggle, use Space or Enter, and verify controls remain in place after switching back. This needs no provider call.
 

@@ -2,7 +2,7 @@ import { clearSummary, clearSummaries, showSummary, validateSummary, DEFAULT_SUM
 import { createSharing } from './sharing.js';
 import { spellContent } from './content.js';
 import { LibraryError, SpellCache, LIBRARY, summaryVersion } from './storage.js';
-import { requestSummary, validateProviderConfig, validateProviderUrl, validateProviderKey, ProviderError, safeReason, timeoutSeconds, REASONING_EFFORTS } from './provider.js';
+import { requestSummary, validateProviderConfig, validateProviderUrl, validateProviderKey, ProviderError, safeReason, failureReceipt, failureReason, failureStructure, timeoutSeconds, REASONING_EFFORTS } from './provider.js';
 
 export const ID = 'pf2e-chat-card-clarity';
 export const cache = new SpellCache(isDesignatedGM);
@@ -89,6 +89,7 @@ function resetCards(refresh) {
   sharing.invalidate();
   recent.clear();
   failedHashes.clear();
+  liveFailures.clear();
   refreshActions(true);
   liveNotices.clear();
   clearSummaries();
@@ -101,9 +102,12 @@ const effort = () => String(setting('reasoningEffort') ?? '').trim();
 const identity = () => ({ user: game.user?.id, world: game.world?.id });
 const autoEnabled = () => setting('autoWorldLibrary') === true;
 function debugEnabled() { return isDesignatedGM() && setting('debugLogging') === true; }
+export function failureDiagnosticsEnabled() { return isDesignatedGM() && setting('failureDiagnostics') === true; }
 function requestConfig(config) {
-  const user = game.user?.id, world = game.world?.id, enabled = debugEnabled();
-  return { ...config, get debugLogging() { return enabled && debugEnabled() && game.user?.id === user && game.world?.id === world; } };
+  const user = game.user?.id, world = game.world?.id, enabled = debugEnabled(), diagnostics = failureDiagnosticsEnabled();
+  const same = () => game.user?.id === user && game.world?.id === world;
+  return { ...config, get debugLogging() { return enabled && same() && debugEnabled(); },
+    get failureDiagnostics() { return diagnostics && same() && failureDiagnosticsEnabled(); } };
 }
 export function localConfig() {
   requireProviderGM();
@@ -240,7 +244,10 @@ function obtain(content, config, { signal, liveCheck, storageCheck }) {
         summary = await requestSummary(content, current, signal, 2, error.category === 'placeholders');
       }
     } catch (error) {
-      if (!signal.aborted && isDesignatedGM() && providerFailed(error)) failedHashes.add(content.hash);
+      if (!signal.aborted && isDesignatedGM() && providerFailed(error)) {
+        failedHashes.add(content.hash);
+        rememberFailure(content.hash, error);
+      }
       throw error;
     }
     const current = () => !signal.aborted && isDesignatedGM() && storageCheck() && sameConfig(localConfig(), config);
@@ -251,6 +258,7 @@ function obtain(content, config, { signal, liveCheck, storageCheck }) {
       throw error instanceof LibraryError ? error : new ProviderError('cache');
     }
     failedHashes.delete(content.hash);
+    liveFailures.delete(content.hash);
     return summary;
   });
 }
@@ -269,6 +277,65 @@ const buttons = new WeakMap();
 const actions = new Set();
 // Retry labels are session-local; persist only if retry history across reloads is needed.
 const failedHashes = new Set();
+// Live receipts follow the current GM session; bulk checkpoints retain their own receipts.
+const liveFailures = new Map();
+function rememberFailure(hash, error, fallback) {
+  liveFailures.delete(hash);
+  liveFailures.set(hash, failureReceipt(error, fallback, undefined, failureDiagnosticsEnabled()));
+  if (liveFailures.size > 64) liveFailures.delete(liveFailures.keys().next().value);
+}
+
+export function bindFailureCopy(button, feedback, fallback, current, report) {
+  let copying = false;
+  button.onclick = async event => {
+    event.stopPropagation();
+    if (copying || !current()) return;
+    copying = true;
+    feedback.textContent = fallback.value = '';
+    fallback.hidden = true;
+    try {
+      const text = report();
+      try {
+        await navigator.clipboard.writeText(text);
+        if (current()) feedback.textContent = 'Failure details copied.';
+      } catch {
+        if (!current()) return;
+        feedback.textContent = 'Could not copy automatically. Press Ctrl+C or Cmd+C to copy selected text.';
+        fallback.value = report(); // Recheck opt-in if it changed during the clipboard request.
+        fallback.hidden = false;
+        fallback.focus(); fallback.select(); fallback.scrollTop = 0;
+      }
+    } finally { copying = false; }
+  };
+}
+
+function removeAction(state) {
+  state?.button.remove();
+  state?.failurePanel?.remove();
+}
+
+function updateFailureCopy(state) {
+  const receipt = liveFailures.get(state.hash);
+  if (receipt === state.receipt) return;
+  state.failurePanel?.remove();
+  state.receipt = receipt;
+  if (!receipt || !isDesignatedGM()) return;
+  const { button, id } = state, doc = button.ownerDocument, signal = session.signal, { user, world } = identity();
+  const message = game.messages?.get(id), source = sourceOf(message);
+  const panel = state.failurePanel = doc.createElement('div');
+  panel.className = 'psh-live-failure';
+  const copy = doc.createElement('button'), feedback = doc.createElement('p'), fallback = doc.createElement('textarea');
+  copy.type = 'button'; copy.className = 'psh-reprocess'; copy.dataset.copyFailures = ''; copy.textContent = 'Copy failure details';
+  feedback.setAttribute('role', 'status');
+  fallback.setAttribute('aria-label', 'Failure details to copy');
+  fallback.readOnly = fallback.hidden = true;
+  panel.append(copy, feedback, fallback);
+  button.after(panel);
+  const current = () => !signal.aborted && panel.isConnected && !panel.closest('[hidden]') && connectedCard(state.section) && isDesignatedGM()
+    && game.user?.id === user && game.world?.id === world && liveFailures.get(state.hash) === receipt
+    && visibleSpell(game.messages?.get(id)) && sourceOf(game.messages?.get(id)) === source;
+  bindFailureCopy(copy, feedback, fallback, current, () => [failureReason(receipt), failureDiagnosticsEnabled() && failureStructure(receipt)].filter(Boolean).join('\n'));
+}
 function blockedAction(hash) {
   if (hash && manual?.hash === hash && manual.signal === session.signal) return ['Reprocessing spell…', 'This spell is already being reprocessed. Please wait.'];
   if (hash && queue.has(hash)) return ['Summarizing spell…', 'This spell is already being summarized. Please wait.'];
@@ -286,12 +353,13 @@ function updateAction(state) {
     ? label : blocked?.[0] ?? (pending ? 'Checking spell…' : label);
   button.disabled = Boolean(blocked || pending);
   if (button.textContent !== text) button.textContent = text;
+  updateFailureCopy(state);
 }
 function refreshActions(reset = false) {
   for (const ref of actions) {
     const state = ref.deref();
     if (!state?.button.parentElement) { actions.delete(ref); continue; }
-    if (!isDesignatedGM() || !canGenerate()) { state.button.remove(); actions.delete(ref); continue; }
+    if (!isDesignatedGM() || !canGenerate()) { removeAction(state); actions.delete(ref); continue; }
     if (reset) {
       state.hash = undefined;
       state.pending = false;
@@ -385,7 +453,7 @@ function refreshCards(includeProcessor = false) {
     const current = game.messages ? game.messages.get(message.id) : message;
     if (current) onRenderMessage(current, root, true);
     else if (section) {
-      generation.delete(section); clearSummary(section); painted.delete(section); buttons.get(section)?.button.remove();
+      generation.delete(section); clearSummary(section); painted.delete(section); removeAction(buttons.get(section));
     }
   }
 }
@@ -497,7 +565,7 @@ function paint(section, content, summary, sender) {
 function reprocessButton(message, root, section) {
   const existing = buttons.get(section);
   if (existing?.button.parentElement && existing.id === message.id) return existing;
-  existing?.button.remove();
+  removeAction(existing);
   const button = section.ownerDocument.createElement('button');
   button.type = 'button';
   button.className = 'psh-reprocess';
@@ -561,6 +629,7 @@ function reprocessButton(message, root, section) {
         return;
       }
       operation.hash = content.hash;
+      liveFailures.delete(content.hash);
       manual = operation;
       locked = true;
       state.pending = false;
@@ -600,7 +669,12 @@ function reprocessButton(message, root, section) {
           } catch { /* Original rules remain. */ }
         }
       }
-      if (stage === 'provider-failure' && providerFailed(error) && !signal.aborted && valid()) failedHashes.add(content.hash);
+      if (content && valid()) {
+        if (stage === 'provider-failure' && providerFailed(error)) failedHashes.add(content.hash);
+        if (!['cancelled', 'changed'].includes(error?.category)) {
+          rememberFailure(content.hash, error, stage === 'cache-failure' ? 'cache' : stage === 'render-failure' ? 'render' : 'config');
+        }
+      }
       const status = error instanceof ProviderError ? failureStatus(error) : stage;
       outcome(diagnosticItem, config, 'refresh', status);
       const recover = stage === 'provider-failure' && ['network', 'timeout', 'server', 'structure'].includes(error?.category)
@@ -642,7 +716,7 @@ export function onRenderMessage(message, root, cacheOnly = false) {
   if (section) track(message, root);
   if (!visibleSpell(message) || !paintable(section)) {
     if (section) {
-      buttons.get(section)?.button.remove();
+      removeAction(buttons.get(section));
       const token = {};
       generation.set(section, token);
       if (mayReceive(message) && sharedPaintable(section)) void requestShared(message.id, root, section, token);
@@ -653,7 +727,7 @@ export function onRenderMessage(message, root, cacheOnly = false) {
   }
   const state = reprocessButton(message, root, section);
   if (manual?.section === section && manual.signal === session.signal) return;
-  if (!isDesignatedGM() || !canGenerate()) state.button.remove();
+  if (!isDesignatedGM() || !canGenerate()) removeAction(state);
   state.pending = true;
   state.hash = undefined;
   updateAction(state);
@@ -694,14 +768,19 @@ export function onRenderMessage(message, root, cacheOnly = false) {
       && (await live.content)?.hash === content.hash && valid() && paintable(section)
       && (await spellContent(currentMessage()?.item))?.hash === content.hash && valid();
     const notice = async error => {
-      if (await eligibleLive() && section.isConnected) warnLive(live, currentMessage(), error);
+      if (!await eligibleLive() || !section.isConnected) return;
+      if (['cache', 'render'].includes(error?.category)) rememberFailure(content.hash, error);
+      warnLive(live, currentMessage(), error);
     };
     let summary;
     try {
       summary = await libraryGet(content);
     } catch (error) {
       finish('cache-failure');
-      if (valid() && section.isConnected) warnLive(live ?? {}, currentMessage(), error instanceof LibraryError ? error : new ProviderError('cache'));
+      if (valid() && section.isConnected) {
+        rememberFailure(content.hash, error);
+        warnLive(live ?? {}, currentMessage(), error instanceof LibraryError ? error : new ProviderError('cache'));
+      }
       return;
     }
     cacheStatus = summary === null ? 'miss' : 'hit';
@@ -767,7 +846,7 @@ export function onRenderMessage(message, root, cacheOnly = false) {
   }).finally(() => {
     if (generation.get(section) !== token || signal.aborted) return;
     state.pending = false;
-    if (!isDesignatedGM() || !canGenerate() || state.button.hidden) state.button.remove();
+    if (!isDesignatedGM() || !canGenerate() || state.button.hidden) removeAction(state);
     else updateAction(state);
   });
 }

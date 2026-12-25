@@ -18,6 +18,32 @@ export const spells = [
       ['tbody tr:nth-child(2) td', 'Use the sword against 20 XP-worthy foes: gain Blind-Fight'], ['tbody tr:nth-child(2) a', 'Blind-Fight'],
       ['tbody tr:nth-child(3) td', 'Incense lost'],
       ['tbody tr:nth-child(4) td', 'Sword breaks OR, if not permanently blind, Blinded for 1 month and no repeat that month'], ['tbody tr:nth-child(4) a', 'Blinded']]],
+  ['Footholds and Foothills',
+    '<p>The ground ripples like fabric.</p><p>Pick one change in the marked area.</p>' +
+    '<p><b>Add</b> Create a low ridge.</p><p><b>Remove</b> Clear loose stone.</p>' +
+    '<p><b>Roughen:</b> Make the ground difficult terrain.</p><p><b>Smooth:</b> Remove difficult terrain.</p>' +
+    '<p><b>Heightened (+1)</b> Extend the area by five feet.</p>',
+    [['flavor'], ['restriction', 'Pick one change in the area'], ['choice', 'Raise a low ridge'], ['choice', 'Clear loose stone'],
+      ['choice', 'Create difficult terrain'], ['choice', 'Remove difficult terrain'], ['heightening', 'Area +5 ft.']],
+    [['.psh-summary > ul li', 'Pick one change'], ['details:nth-of-type(1) summary', 'Add'], ['details:nth-of-type(1) li', 'Raise a low ridge'],
+      ['details:nth-of-type(2) li', 'Clear loose stone'], ['details:nth-of-type(3) li', 'Create difficult terrain'],
+      ['details:nth-of-type(4) li', 'Remove difficult terrain'], ['.psh-summary > ul li', 'Heightened (+1): Area +5 ft.']]],
+  ...['choice', 'outcome'].map(role => {
+    const effects = [['Air', 'Push one foe'], ['Earth', 'Raise a dust screen'], ['Fire', 'Deal fire damage'],
+      ['Metal', 'Dull one blade'], ['Water', 'Douse a flame'], ['Wood', 'Scatter thorns']];
+    return [role === 'choice' ? 'Elemental Breath' : 'Sixfold Breath (random results)',
+      '<p>Roll [[/r 1d6]]{Element} for the effect.</p><p>' +
+        (role === 'choice' ? 'With three actions, pick a result instead.' : 'Use the same result for every target.') + '</p><ol>' +
+        effects.map(([title, text]) => `<li><b>${title}</b> ${text}.</li>`).join('') +
+        '</ol><p><b>Heightened (+1)</b> Add one damage die.</p>',
+      [['mechanics', 'Roll [ROLL_0_ELEMENT] for the effect'], ['restriction', role === 'choice' ? '3 actions: choose instead' : 'One result for all targets'],
+        ...effects.map(([, text]) => [role, text]), ['heightening', '+1 damage die']],
+      [['.psh-summary > ul li', 'Roll Element'], ['.psh-summary > ul li', role === 'choice' ? '3 actions: choose instead' : 'One result for all targets'],
+        ...effects.flatMap(([title, text], i) => role === 'choice'
+          ? [[`details:nth-of-type(${i + 1}) summary`, `${i + 1}. ${title}`], [`details:nth-of-type(${i + 1}) li`, text]]
+          : [[`tbody tr:nth-child(${i + 1}) th`, `${i + 1}. ${title}`], [`tbody tr:nth-child(${i + 1}) td`, text]]),
+        ['.psh-summary > ul li', 'Heightened (+1): +1 damage die']]];
+  }),
   ['Animate Rope', '<p>The rope obeys these commands.</p><ul><li><b>Coil</b> Wrap one object.</li><li><b>Climb</b> Rise ten feet.</li></ul>',
     [['mechanics', 'Issue one command'], ['choice', 'Wrap 1 object'], ['choice', 'Rise 10 ft.']], [['details summary', 'Coil'], ['details:last-child li', 'Rise 10 ft.']]],
   ['Force Barrage', '<p>Each action sends a shard that hits automatically.</p><p><strong>Heightened (+2)</strong> Each action fires one more.</p>',

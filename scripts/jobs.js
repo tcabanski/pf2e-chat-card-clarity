@@ -1,7 +1,7 @@
-import { ID, CONCURRENCY, concurrency, cache, localConfig, isDesignatedGM, beginLocalBatch, endLocalBatch } from './runtime.js';
+import { ID, CONCURRENCY, concurrency, cache, localConfig, isDesignatedGM, beginLocalBatch, endLocalBatch, failureDiagnosticsEnabled } from './runtime.js';
 import { LibraryError, summaryVersion } from './storage.js';
 import { spellContent } from './content.js';
-import { requestSummary, validateProviderConfig, ProviderError, safeReason } from './provider.js';
+import { requestSummary, validateProviderConfig, ProviderError, failureReceipt, failureReason, sanitizeFailure, legacyFailureReason } from './provider.js';
 import { validateSummary } from './summary.js';
 
 const PACK = 'pf2e.spells-srd';
@@ -219,10 +219,15 @@ function nextAttempt(job, rpm, now) {
   const oldest = job.calls?.at(-limit);
   return Math.max(job.nextAt || 0, rpm && oldest > now - 60000 ? oldest + 60000 : 0);
 }
+export function jobFailureReason({ state, reason, receipt }) {
+  const safe = sanitizeFailure(receipt);
+  return safe ? `${failureReason(safe)}${state === 'uncertain' ? ` ${retryWarning}` : ''}` : legacyFailureReason(reason);
+}
+
 function publicJob(job) {
   const counts = { pending: 0, skipped: 0, failed: 0, completed: 0, uncertain: 0 };
   for (const item of job.items) counts[pending(item) ? 'pending' : item.state]++;
-  const inFlight = job.items.filter(settling);
+  const inFlight = job.items.filter(settling), extended = failureDiagnosticsEnabled();
   return { id: job.id, created: job.created, force: job.force, state: job.state, total: job.items.length, ...counts,
     inFlight: inFlight.length, capacity: job.capacity,
     activeSpells: inFlight.slice(0, CONCURRENCY.range.max).map(item => spellName(item.name)),
@@ -230,10 +235,11 @@ function publicJob(job) {
     inputTokens: job.inputTokens, outputTokens: job.outputTokens, usageKnown: job.usageKnown,
     costKnown: job.costKnown === true && job.usageKnown && job.hasUsage === true && Number.isFinite(job.cost), cost: job.cost,
     elapsedMs: number(job.elapsedMs) + (job.started ? Math.max(0, Date.now() - job.started) : 0), reason: job.reason,
-    failures: job.items.filter(item => ['failed', 'uncertain'].includes(item.state)).map(({ name, state, reason }) => ({
-      // Older interrupted jobs may have checkpointed names with line breaks or control characters.
-      name: spellName(name), state, reason,
-    })) };
+    failures: job.items.filter(item => ['failed', 'uncertain'].includes(item.state)).map(({ name, state, reason, receipt }) => {
+      const safe = sanitizeFailure(receipt, extended);
+      const failure = { name: spellName(name), state, receipt: safe, reason };
+      return { ...failure, reason: jobFailureReason(failure) };
+    }) };
 }
 function newJob(key, items, force, capacity) {
   return { id: crypto.randomUUID(), scope: key, created: Date.now(), force, capacity, state: 'pending', reason: '',
@@ -390,7 +396,10 @@ async function work(job, entry, context, updateRow, dispatching) {
   const watch = setInterval(() => { if (!valid(context)) controller.abort(); }, 100);
   let summary, usage, failure;
   try {
-    summary = validateSummary(await requestSummary(content, { ...context.config, debugLogging: false, onUsage: value => { usage = value; } }, controller.signal), content.sections);
+    const diagnostics = failureDiagnosticsEnabled();
+    summary = validateSummary(await requestSummary(content, { ...context.config, debugLogging: false,
+      get failureDiagnostics() { return diagnostics && valid(context) && failureDiagnosticsEnabled(); },
+      onUsage: value => { usage = value; } }, controller.signal), content.sections);
     estimate.outputTokens = Math.ceil(JSON.stringify(summary).length / 4);
   } catch (error) { failure = error; }
   finally { clearInterval(watch); }
@@ -403,7 +412,7 @@ async function work(job, entry, context, updateRow, dispatching) {
     if (!rate && !auth) account(row, usage, estimate, limits);
     delete item.estimate;
     if (!failure) {
-      item.state = 'saving'; item.summary = summary; row.streak = 0; delete item.reason;
+      item.state = 'saving'; item.summary = summary; row.streak = 0; delete item.reason; delete item.receipt;
       if (!authorized) pause(row, changed);
       else {
         saveClaimed = item.settling = true;
@@ -413,16 +422,19 @@ async function work(job, entry, context, updateRow, dispatching) {
     }
     if (!authorized || ['timeout', 'network', 'server', 'cancelled'].includes(category) || !(failure instanceof ProviderError)) {
       item.state = 'uncertain';
-      item.reason = `${safeReason(failure, 'unexpected', !authorized ? 'changed' : undefined)} ${retryWarning}`;
+      item.receipt = failureReceipt(failure, 'unexpected', !authorized ? 'changed' : undefined, authorized && failureDiagnosticsEnabled());
       if (active(row.state)) stop(row, 'uncertain', authorized ? interrupted : changed);
       return;
     }
     row.streak++;
     const delay = Math.min(30000, Math.max(500 * 2 ** Math.min(row.streak - 1, 6), number(failure.retryAfter)));
     row.nextAt = Math.max(row.nextAt, Date.now() + delay);
-    if (auth) { item.state = 'failed'; item.reason = safeReason(failure); pause(row, item.reason); }
-    else if (rate && limits.retryOnce && !item.retried && failure.retryAfter <= 30000) { item.retried = true; item.state = 'pending'; }
-    else { item.state = 'failed'; item.reason = safeReason(failure, 'structure'); }
+    if (rate && limits.retryOnce && !item.retried && failure.retryAfter <= 30000) { item.retried = true; item.state = 'pending'; }
+    else {
+      item.state = 'failed';
+      item.receipt = failureReceipt(failure, 'structure', undefined, failureDiagnosticsEnabled());
+      if (auth) pause(row, failureReason(item.receipt));
+    }
     if (rate && failure.retryAfter > 30000) pause(row, 'Provider requested a longer rate-limit delay. Resume explicitly after waiting.');
     if (row.streak >= 3) pause(row, 'Provider failure circuit opened. Retry or resume explicitly.');
     if (!row.usageKnown && (limits.maxTokens || limits.maxCost)) pause(row, budget(row, limits));
@@ -600,7 +612,7 @@ export async function action(id, verb, { current = () => true } = {}) {
     if (rows.some(row => row.scope === key && blocksStart(row))) throw waitForJob();
     if (active(job.state) || job.state === 'completed' || job.state === 'cancelled' && verb !== 'retry') throw new LibraryError('Job cannot be resumed or retried in its current state.');
     if (verb === 'retry') for (const item of job.items) {
-      if (['failed', 'uncertain'].includes(item.state)) { item.state = 'pending'; delete item.reason; delete item.name; delete item.retried; }
+      if (['failed', 'uncertain'].includes(item.state)) { item.state = 'pending'; delete item.reason; delete item.receipt; delete item.name; delete item.retried; }
     }
     if (!job.items.some(pending)) throw new LibraryError('No pending spells. Retry failures explicitly.');
     const hashes = new Set(job.items.filter(pending).map(item => item.hash));

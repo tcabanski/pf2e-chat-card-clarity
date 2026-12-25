@@ -159,6 +159,14 @@ try {
   assert(showSummary(root, save, legacy) === 'partial-original', 'legacy empty intro accepted');
   assert(root.querySelector('table') && root.querySelector('.psh-summary').textContent.includes('warp time'), 'uncertain legacy intro restored');
   clearSummary(root);
+  const numberedHtml = '<ol reversed start="6"><li><b>North</b> Push a foe farther away.</li><li value="3"><b>East</b> Move an ally closer.</li><li><b>South</b> Stop all movement.</li></ol>';
+  const numbered = await spellContent(item(numberedHtml));
+  root.innerHTML = numberedHtml;
+  showSummary(root, numbered, { sections: ['Push foe', 'Move ally', 'Stop movement'].map((text, id) => ({ id, role: 'choice', bullets: [text] })) });
+  assert([...root.querySelectorAll('details summary')].map(n => n.textContent).join('|') === '6. North|3. East|2. South', 'source numbering respects start, value and reversed');
+  root.querySelector('.psh-summary-toggle').click();
+  assert(root.querySelector('ol').start === 6 && root.querySelector('li[value]').value === 3, 'original list numbering returns on toggle');
+  clearSummary(root);
   const mechanics = await spellContent(item('<p>Move 20 feet.</p><p>You warp time.</p>'));
   for (const id of [0, 1]) {
     const omitted = output(mechanics);

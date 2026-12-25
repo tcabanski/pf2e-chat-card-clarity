@@ -89,7 +89,11 @@
   --button-hover-text-color: var(--color-light-1);
 }
 .psh-cache-content [data-failure-details] :is(button, summary) { min-height: 44px; }
-.psh-cache-content [data-failure-details] textarea { box-sizing: border-box; width: 100%; min-height: 5rem; resize: vertical; user-select: text; }
+.psh-cache-content [data-failure-details] textarea, .psh-live-failure textarea { box-sizing: border-box; width: 100%; min-height: 5rem; resize: vertical; user-select: text; }
+.psh-live-failure { min-width: 0; overflow-wrap: anywhere; }
+.psh-live-failure p:empty { margin: 0; }
+.psh-live-failure textarea[hidden] { display: none; }
+.psh-live-failure textarea:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 .psh-cache-content details > summary { display: list-item; list-style: revert; cursor: pointer; }
 .psh-cache-content details > summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 :is(.psh-cache-content, .psh-ai-config) [hidden], .psh-setting[hidden] {

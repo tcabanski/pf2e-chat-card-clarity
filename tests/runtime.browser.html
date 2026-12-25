@@ -46,7 +46,7 @@ function card(text, attach = true) {
 const marked = root => root.querySelector('.psh-summary li')?.textContent;
 const originalCardHTML = root => {
   const copy = root.cloneNode(true);
-  copy.querySelectorAll('.psh-reprocess').forEach(button => button.remove());
+  copy.querySelectorAll('.psh-reprocess, .psh-live-failure').forEach(node => node.remove());
   return copy.innerHTML;
 };
 const pause = () => new Promise(resolve => setTimeout(resolve, 20));
@@ -300,6 +300,11 @@ try {
 
   win = await open('limits');
   assert(!isDesignatedGM() && ctl(win, 'save').textContent === 'Save limits' && !ctl(win, 'test'), 'limits open before opt-in, without a test action');
+  const diagnostics = field(win, 'failureDiagnostics');
+  assert(diagnostics.type === 'checkbox' && !diagnostics.checked && diagnostics.labels.length === 1 &&
+    win.form.querySelector(`#${diagnostics.getAttribute('aria-describedby')}`).textContent.includes('New failures only'), 'diagnostics are labeled, described and off by default');
+  diagnostics.focus();
+  assert(document.activeElement === diagnostics && !new FormData(oldForm).has(`${moduleId}.failureDiagnostics`), 'diagnostics retain native focus and are not in the old form');
   const timeout = field(win, 'requestTimeout');
   set(timeout, 181); const beforeInvalid = writes;
   ctl(win, 'save').click(); assert(!timeout.checkValidity() && writes === beforeInvalid, 'local limits validated before writes');
@@ -311,9 +316,10 @@ try {
     set(count, invalid); ctl(win, 'save').click();
     assert(!count.checkValidity() && writes === beforeInvalid, 'out-of-range and fractional concurrency cannot save');
   }
-  set(count, 32); await save(win);
-  assert(settings.concurrency === 32 && !new FormData(oldForm).has(`${moduleId}.concurrency`), 'maximum saves and old settings form cannot overwrite limits');
-  set(count, 3); await save(win);
+  diagnostics.click(); set(count, 32); await save(win);
+  assert(settings.failureDiagnostics === true && settings.concurrency === 32 && !new FormData(oldForm).has(`${moduleId}.concurrency`), 'diagnostic opt-in and concurrency save without a request');
+  diagnostics.click(); set(count, 3); await save(win);
+  assert(settings.failureDiagnostics === false && calls === beforeCalls, 'diagnostics disable without requesting');
   await close(win);
   oldForm.remove();
   }
@@ -874,7 +880,7 @@ try {
     manualCalls++;
     manualBodies.push(JSON.parse(options.body));
     if (manualGate) await manualGate;
-    if (replyMode === 'failure') return new Response('private error detail', { status: 503 });
+    if (replyMode === 'failure') return reply(structured(requestData(options).sections, ['<b>private error detail</b>']));
     if (replyMode === 'original') return reply({ original: true });
     return reply(structured(requestData(options).sections, ['Allies only; pass barrier for 1 round.']));
   };
@@ -904,9 +910,25 @@ try {
   const safeCache = JSON.stringify(await cache.get(manualContent.hash, manualContent.sections));
   const safeHTML = originalCardHTML(manualRoot);
   replyMode = 'failure';
+  settings.failureDiagnostics = true;
   reprocess.click();
   await until(() => !reprocess.disabled);
   assert(reprocess.textContent === 'Retry summary', 'manual provider failure offers retry');
+  const liveCopy = manualRoot.querySelector('[data-copy-failures]');
+  const clipboardBeforeLive = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  let liveReport;
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { liveReport = text; } } });
+  try {
+    liveCopy.focus(); liveCopy.click();
+    assert(liveReport.includes('bullet 1: markup') && liveReport.includes('Structure') && !liveReport.includes('private error detail'), 'live Copy includes opted-in safe structure');
+    await pause();
+    settings.failureDiagnostics = false;
+    liveCopy.click();
+    assert(!liveReport.includes('Structure') && liveReport.includes('bullet 1: markup'), 'disabled diagnostics are not copied');
+  } finally {
+    if (clipboardBeforeLive) Object.defineProperty(navigator, 'clipboard', clipboardBeforeLive);
+    else delete navigator.clipboard;
+  }
   assert(manualCalls === 2 && originalCardHTML(manualRoot) === safeHTML && JSON.stringify(await cache.get(manualContent.hash, manualContent.sections)) === safeCache, 'manual provider failure never retries or replaces safe cache/display');
   const put = cache.put;
   cache.put = async () => { throw new Error('private cache failure'); };
@@ -961,7 +983,7 @@ try {
   assert(staleButton.textContent === 'Reprocess spell', 'retaining original restores normal action');
   assert(manualCalls === 5 && manualBodies[4].model === 'synthetic/second' && manualBodies[4].reasoning_effort === 'medium' && (await cache.get(otherModel.hash, otherModel.sections))?.original && !marked(manualRoot), 'original result safely replaces only selected model/effort cache');
   const outcomes = manualLogs.filter(([label]) => label === 'PF2e Chat Card Clarity outcome').map(([, data]) => data);
-  for (const status of ['displayed', 'provider-server-failure', 'cache-failure', 'stale', 'model-original']) assert(outcomes.some(data => data.status === status && data.cache === 'refresh'), `manual diagnostic ${status}`);
+  for (const status of ['displayed', 'provider-structure-failure', 'cache-failure', 'stale', 'model-original']) assert(outcomes.some(data => data.status === status && data.cache === 'refresh'), `manual diagnostic ${status}`);
   assert(outcomes.some(data => data.spell === 'Barrier' && data.model === 'synthetic' && data.reasoningEffort === 'high') && !/private.invalid|private-path|private error|private cache|designated as allies|<b>/.test(JSON.stringify(manualLogs)), 'final diagnostics sanitized and no private source or errors');
   // Cache-only history can explain why original text is retained without a provider request.
   const comparisonRaw = '<p><strong>Arrive</strong> Deal 3d6 fire damage. Like the sparks from a @UUID[Compendium.synthetic.Item.Flash]{Flash}, this can be blocked by the @UUID[Compendium.synthetic.Item.Ward]{Ward} spell. The flames last 2 rounds.</p><p><strong>Depart</strong> Move 10 feet.</p>';

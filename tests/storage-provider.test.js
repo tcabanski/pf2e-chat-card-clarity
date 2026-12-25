@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { effectiveSummaryPrompt } from '../scripts/summary.js';
-import { requestSummary, validateProviderConfig, ProviderAuthError, ProviderError, safeReason, timeoutSeconds, REASONING_EFFORTS } from '../scripts/provider.js';
+import { requestSummary, validateProviderConfig, ProviderAuthError, ProviderError, safeReason, timeoutSeconds, REASONING_EFFORTS, failureReceipt, failureReason, failureStructure, legacyFailureReason } from '../scripts/provider.js';
 
 const sections = [
   { id: 0, kind: 'common', title: '', text: 'Use {{0}}.' },
@@ -241,12 +241,92 @@ test('typed provider reasons, timeout bounds and metadata-only diagnostics', asy
   });
 });
 
+test('safe diagnostics identify parsing, truncation and the precise model constraint', async t => {
+  const secret = 'https://private.invalid/unsafe-heading';
+  let reply;
+  t.mock.method(globalThis, 'fetch', async () => reply());
+  const report = async (make, ...checks) => {
+    reply = make;
+    await assert.rejects(requestSummary(content, config), error => {
+      const reason = safeReason(error);
+      for (const check of checks) assert.match(reason, check);
+      assert.doesNotMatch(reason, /private|LINK_\d|FORCE_BARRAGE/);
+      return true;
+    });
+  };
+  await report(() => new Response(`{"x":1, ${secret}}`), /response JSON/, /length \d+/, /offset 8/);
+  await report(() => response(`{"x":1, ${secret}}`), /model JSON/, /length \d+/, /offset 8/);
+  await report(() => Response.json({ usage: { prompt_tokens: 34, completion_tokens: 17 }, choices: [{ finish_reason: 'length' }] }), /finish length/, /34 input tokens/, /17 output tokens/);
+  await report(() => response(secret, secret), /finish unknown/);
+  const wireReply = entries => () => response(JSON.stringify({ sections: entries }));
+  await report(wireReply([wire.sections[0]]), /expected 2, actual 1/, /missing IDs: 1/);
+  await report(wireReply([wire.sections[0], { ...wire.sections[1], id: 0 }]), /section ID/, /expected 1, actual 0/, /duplicate/);
+  await report(wireReply([wire.sections[0], { ...wire.sections[1], bullets: ['Safe', `<b>${secret}</b>`] }]), /section 1 \(Failure\)/, /kind outcome, role outcome/, /bullet 2: markup/);
+  await report(wireReply([wire.sections[0], { ...wire.sections[1], bullets: [] }]), /nonempty bullets/);
+  await report(wireReply([{ ...wire.sections[0], bullets: wire.sections[1].bullets }, { ...wire.sections[1], bullets: wire.sections[0].bullets }]), /misplaced placeholder 1/, /expected section 1, actual section 0/);
+  await report(wireReply([{ ...wire.sections[0], bullets: ['No token.'] }, wire.sections[1]]), /missing placeholder 0/, /1 missing, 0 duplicate, 0 unexpected/);
+  await report(wireReply([{ ...wire.sections[0], bullets: [...wire.sections[0].bullets, ...wire.sections[0].bullets] }, wire.sections[1]]), /duplicate placeholder 0/, /0 missing, 1 duplicate, 0 unexpected/);
+  await report(wireReply([{ ...wire.sections[0], bullets: ['[LINK_9_PRIVATE]'] }, wire.sections[1]]), /bullet 1: unexpected placeholder 9/, /expected 1, actual 1/);
+});
+
+test('legacy failure details accept exact historical wording, not appended text', () => {
+  const fallback = 'Unexpected interruption. Check job and provider activity before retrying.';
+  for (const reason of [
+    'Interrupted provider request; charge is unknown. Retry explicitly.',
+    'Interrupted provider request; charge unknown. Retry explicitly.',
+    'Invalid model placeholders. Check model and prompt settings. Placeholders in wrong section.',
+  ]) {
+    assert.equal(legacyFailureReason(reason), reason);
+    assert.equal(legacyFailureReason(`${reason} Untrusted text.`), fallback);
+  }
+});
+
+test('unidentified placeholder syntax reports the bullet once without invented counts', async t => {
+  let bullet;
+  t.mock.method(globalThis, 'fetch', async () => response(JSON.stringify({ sections: [
+    wire.sections[0], { ...wire.sections[1], bullets: ['Safe', bullet] },
+  ] })));
+  for (bullet of ['@Damage[1d6[fire]]', '[LINK_PRIVATE]']) {
+    await assert.rejects(requestSummary(content, config), error => {
+      assert.equal(error.category, 'placeholders');
+      assert.match(safeReason(error), /^HTTP 200: Invalid model placeholders\. Check model and prompt settings\. \[validation; section 1 \(Failure\) \[kind outcome, role outcome\]; bullet 2: placeholder syntax\] \(\d+ ms\)$/);
+      return true;
+    });
+  }
+});
+
+test('extended failure receipts are opt-in, bounded and re-allowlisted on read', async t => {
+  const privateText = 'https://example.invalid/private-rule';
+  const sources = Array.from({ length: 24 }, (_, id) => ({ id, kind: 'common', title: privateText, text: privateText }));
+  const rows = sources.map(({ id }) => ({ id, role: id === 0 ? privateText : 'mechanics', bullets: [privateText] }));
+  t.mock.method(globalThis, 'fetch', async () => response(JSON.stringify({ sections: rows })));
+  let captured;
+  for (const failureDiagnostics of [false, true]) await assert.rejects(requestSummary({ sections: sources, context: [] }, { ...config, failureDiagnostics }), error => {
+    assert.equal(error.category, 'structure');
+    const receipt = failureReceipt(error, 'cache', undefined, true);
+    assert.equal(receipt.sections?.length, failureDiagnostics ? 16 : undefined);
+    assert.equal(failureStructure(failureReceipt(error)), '');
+    assert.doesNotMatch(JSON.stringify(receipt), /example\.invalid|private-rule/);
+    if (failureDiagnostics) captured = receipt;
+    return true;
+  });
+  captured.sections[1] = { section: 1, kind: privateText, role: privateText, bullets: privateText, extra: privateText };
+  Object.assign(captured.context, { heading: privateText, issue: privateText, length: privateText });
+  captured.prompt = privateText;
+  const copied = `${failureReason(captured)}\n${failureStructure(captured)}`;
+  assert.match(copied, /rule sectionRole: #0 common\/unknown, bullets 1, placeholders 0\/0; #1 unknown\/unknown/);
+  assert.doesNotMatch(copied, /example\.invalid|private-rule/);
+  assert.equal(failureStructure({ ...captured, version: 0 }), '');
+  assert.doesNotMatch(legacyFailureReason(`HTTP 502: ${privateText} (194 ms)`), /example\.invalid/);
+  assert.match(legacyFailureReason('HTTP 502: Provider server error. Check provider service status. (194 ms) Charge is unknown. Retry explicitly.'), /HTTP 502:.*194 ms.*Charge is unknown/);
+});
+
 test('model validation reports fixed subreasons without changing accepted summaries', async t => {
   const [first, second] = wire.sections;
   let result;
   const fetch = t.mock.method(globalThis, 'fetch', async () => response(JSON.stringify(result)));
   await assert.rejects(requestSummary({ ...content, context: [] }, config), error => {
-    assert.equal(safeReason(error), 'Spell input was invalid before sending. Check the original spell.');
+    assert.match(safeReason(error), /^Spell input has an invalid control slot before sending\..*section 0.*missing placeholder 0/);
     assert.equal(error.retryable, true);
     return true;
   });

@@ -164,12 +164,15 @@ try {
   assert(calls === 2, 'resume saves response without another charge');
 
   auth = true;
+  settings.failureDiagnostics = true;
   const denied = await submit(await scan(), { limit: 1 });
-  assert((await state(denied.id, 'paused')).failed === 1, 'authentication pauses');
+  const deniedJob = await state(denied.id, 'paused');
+  assert(deniedJob.failed === 1 && deniedJob.failures[0].receipt.sections.length > 0, 'authentication pauses with opt-in structure');
   auth = false;
+  settings.failureDiagnostics = false;
   await action(denied.id, 'retry');
-  await state(denied.id, 'completed');
-  assert(calls === 4, 'explicit auth retry only');
+  const retriedJob = await state(denied.id, 'completed');
+  assert(calls === 4 && !retriedJob.failures.length, 'explicit auth retry only; no old failure receipt survives');
 
   settings.retryOnce = true;
   failNetwork = true;

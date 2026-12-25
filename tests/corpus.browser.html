@@ -45,7 +45,21 @@ try {
       check([...view.querySelectorAll(selector)].some(n => n.textContent.includes(expected)), selector + ' missing ' + expected);
     }
     check(nodes.every(n => view.contains(n)), 'live controls');
-    view.querySelector('.psh-summary-expand')?.click();
+    const disclosures = [...view.querySelectorAll('details')];
+    if (disclosures.length > 1) {
+      const [first, second] = disclosures;
+      check(disclosures.every(d => !d.open), 'choices initially collapsed');
+      first.firstElementChild.focus();
+      first.firstElementChild.click();
+      check(first.open && document.activeElement === first.firstElementChild, 'choice opens and keeps focus');
+      second.firstElementChild.click();
+      check(second.open && !first.open, 'second choice closes first');
+      const expand = view.querySelector('.psh-summary-expand');
+      expand.click();
+      check(disclosures.every(d => d.open), 'expand all');
+      expand.click();
+      check(disclosures.every(d => !d.open), 'collapse all');
+    }
     for (const width of [320, 390, 960]) {
       card.style.width = width + 'px';
       check(card.scrollWidth <= card.clientWidth, 'overflow at ' + width);

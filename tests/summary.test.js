@@ -103,6 +103,18 @@ test('only explicit flavor may omit a structurally eligible introduction', () =>
   assert.throws(() => validateSummary({ sections: [value.sections[0]] }));
 });
 
+test('choice roles cannot claim untitled sections or a continuation of another list item', () => {
+  const sections = [
+    { id: 0, kind: 'step', group: 0, title: 'First', text: 'First rule.' },
+    { id: 1, kind: 'step', group: 0, title: 'Later', text: 'Later rule.' },
+  ];
+  const value = { sections: [{ id: 0, role: 'choice', bullets: ['First rule'] }, { id: 1, role: 'phase', bullets: ['Later rule'] }] };
+  assert.equal(validateSummary(value, sections), value);
+  assert.throws(() => validateSummary({ sections: [value.sections[0], { ...value.sections[1], role: 'choice' }] }, sections));
+  for (const role of ['choice', 'outcome']) assert.throws(() => validateSummary(
+    { sections: [{ ...value.sections[0], role }, value.sections[1]] }, [{ ...sections[0], title: '' }, sections[1]]));
+});
+
 test('source-restored placeholders cannot be duplicated, stolen or dropped', () => {
   const sections = source('Keep {{0}}.', 'Move {{1}}.');
   const original = { id: 0, role: 'original', bullets: [] };

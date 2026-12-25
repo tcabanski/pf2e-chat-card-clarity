@@ -1,7 +1,7 @@
-import { ID, cache, isDesignatedGM, maintain } from './runtime.js';
+import { ID, cache, isDesignatedGM, maintain, bindFailureCopy, failureDiagnosticsEnabled } from './runtime.js';
 import { LibraryError, MAX_IMPORT_BYTES, parseLibrary } from './storage.js';
-import { scan, scanCurrent, submit, listJobs, action, workflowGuard, localReadiness, jobCostWarning } from './jobs.js';
-import { ProviderError, safeReason } from './provider.js';
+import { scan, scanCurrent, submit, listJobs, action, workflowGuard, localReadiness, jobCostWarning, jobFailureReason } from './jobs.js';
+import { ProviderError, safeReason, failureStructure } from './provider.js';
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const identity = () => game.user?.isGM && game.world?.id && game.user.id ? JSON.stringify([game.world.id, game.user.id]) : null;
@@ -43,6 +43,7 @@ export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
     };
     const listen = (el, event, handler) => el.addEventListener(event, handler, { signal });
 
+    const jobSignatures = new WeakMap();
     const updateJobs = (list, rows, primary = false) => {
       for (const [i, job] of rows.entries()) {
         const { id, state, failures } = job;
@@ -54,10 +55,10 @@ export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
           ...(state !== 'cancelled' ? ['cancel'] : []),
         ];
         const signature = JSON.stringify([id, verbs, jobBlocks(), Boolean(session.busy), failures]);
-        if (row.dataset.signature !== signature) {
+        if (jobSignatures.get(row) !== signature) {
           const focused = row.contains(document.activeElement) && document.activeElement;
           const focus = focused && (focused.dataset.verb || focused.closest('[data-failure-details]') && 'copy-failures');
-          row.dataset.signature = signature;
+          jobSignatures.set(row, signature);
           const heading = document.createElement('h3');
           heading.tabIndex = -1;
           const copy = document.createElement('p'), buttons = document.createElement('div');
@@ -75,7 +76,7 @@ export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
             const panel = document.createElement('div'), controls = document.createElement('div');
             panel.dataset.failureDetails = '';
             const detail = document.createElement('details'), label = document.createElement('summary'), list = document.createElement('ul');
-            const line = ({ name, state, reason }) => `${state === 'uncertain' ? 'Uncertain' : 'Failed'} — ${name}: ${reason}`;
+            const line = failure => `${failure.state === 'uncertain' ? 'Uncertain' : 'Failed'} — ${failure.name}: ${jobFailureReason(failure)}`;
             label.textContent = failures.length > 20 ? `Failure details (first 20 of ${failures.length})` : 'Failure details';
             detail.append(label, list);
             for (const failure of failures.slice(0, 20)) { const item = document.createElement('li'); item.textContent = line(failure); list.append(item); }
@@ -88,22 +89,10 @@ export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
             panel.append(controls, feedback, fallback);
             row.append(panel);
             const current = () => !signal.aborted && sameScope() && isDesignatedGM() && root.contains(copyButton) && !copyButton.closest('[hidden], details:not([open])');
-            let copying = false;
-            copyButton.onclick = async () => {
-              if (copying || !current()) return;
-              copying = true;
-              feedback.textContent = fallback.value = ''; fallback.hidden = true;
-              const report = failures.map(line).join('\n');
-              try {
-                await navigator.clipboard.writeText(report);
-                if (current()) feedback.textContent = 'Failure details copied.';
-              } catch {
-                if (!current()) return;
-                feedback.textContent = 'Could not copy automatically. Press Ctrl+C or Cmd+C to copy the selected text.';
-                fallback.value = report; fallback.hidden = false;
-                fallback.focus(); fallback.select(); fallback.scrollTop = 0;
-              } finally { copying = false; }
-            };
+            bindFailureCopy(copyButton, feedback, fallback, current, () => {
+              const extended = failureDiagnosticsEnabled();
+              return failures.flatMap(failure => [line(failure), extended && failureStructure(failure.receipt)].filter(Boolean)).join('\n');
+            });
           }
           if (focus) ((row.dataset.id === id && row.querySelector(focus === 'copy-failures' ? '[data-copy-failures]' : `[data-verb="${focus}"]:enabled`)) || (primary ? find('activity') : heading)).focus();
           row.dataset.id = id;

@@ -61,7 +61,7 @@ for (const [name, html, rows, checks] of spells) test(name, async t => {
     assert.deepEqual(content.context.map(c => c.label), ['Atone', 'Blind-Fight', 'Blinded']);
     assert.ok(!rules.includes(content.sections[0].text));
   }
-  for (const [, expected] of checks) assert.ok(rules.includes(expected), expected);
+  for (const [, expected] of checks) assert.ok(rules.includes(expected.replace(/^\d+\. /, '')), expected);
 });
 
 test('malformed decisions fail safely with the final observed status', async t => {

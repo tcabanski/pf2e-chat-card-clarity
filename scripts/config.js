@@ -17,6 +17,7 @@ const providerFields = [
 const limitFields = [
   { key: 'requestTimeout', label: 'Request timeout (seconds)', type: 'number', min: 5, max: 180, step: 1 },
   { key: 'retryOnce', label: 'Retry new spell requests once', type: 'checkbox', hint: 'Retries can incur extra charges.' },
+  { key: 'failureDiagnostics', label: 'Detailed failure reports', type: 'checkbox', hint: 'New failures only. Adds section roles and counts to Copy failure details. No raw text or extra requests.' },
   { key: 'concurrency', label: 'Concurrent requests', type: 'number', ...CONCURRENCY.range, hint: 'Shared by live and bulk generation.' },
   ...budgets.map(([key, label, step]) => ({ key, label, type: 'number', min: 0, step, max: step === 'any' ? 1e12 : Number.MAX_SAFE_INTEGER,
     hint: key.endsWith('Price') ? 'Zero means no price configured, not necessarily free.' : 'Zero disables this limit.' }))
