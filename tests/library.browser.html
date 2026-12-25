@@ -85,7 +85,8 @@ try {
   accept = true;
   paidGate = new Promise(resolve => { releasePaid = resolve; });
   press('generate'); await until(() => calls === 1 && find('metrics').textContent.includes('1 active'));
-  assert(message().includes('0/1') && !message().endsWith('·') && find('metrics').textContent.includes('Synthetic spell two'), 'active spell and real progress while waiting');
+  assert(message().includes('0/1') && find('metrics').textContent.includes('1 active / 1 capacity') && !find('metrics').textContent.includes('spells/min'), 'active capacity and no throughput estimate before completion');
+  assert(!find('active-spells').hidden && !find('active-spells').open && find('active-spells').querySelector('li').textContent === 'Synthetic spell two', 'active spell name is available in a collapsed disclosure');
   assert(find('metrics').textContent.includes('Cost so far: unknown'), 'no advertised zero before usage');
   const pause = find('active-job').querySelector('[data-verb="pause"]');
   assert(pause && !pause.disabled && pause.compareDocumentPosition(find('gm')) & Node.DOCUMENT_POSITION_FOLLOWING, 'pause is before transfer and generation');
@@ -98,9 +99,14 @@ try {
   const runningMarkup = find('library').outerHTML;
   await close(app);
   app = await mount(); await until(() => find('metrics').textContent.includes('1 active'));
+  const names = find('active-spells'), summary = names.querySelector('summary');
+  summary.focus(); summary.click();
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  assert(names.open && document.activeElement === summary, 'polling preserves open disclosure and focus');
   releasePaid();
   await until(() => find('metrics').textContent.includes('1 saved'));
   assert(find('progress').value === 100 && calls === 1, 'job continues and reaches 100% after panel reopen');
+  assert(find('active-spells').hidden && document.activeElement === find('activity') && /spells\/min processed/.test(find('metrics').textContent) && !find('metrics').textContent.includes('left'), 'completed progress shows measured throughput without ETA, and restores focus');
   assert((await cache.get(b.hash, b.sections)).original, 'successful job reached world storage');
   const createUrl = URL.createObjectURL, click = HTMLAnchorElement.prototype.click;
   let exported, filename;
@@ -127,7 +133,8 @@ try {
     request.onsuccess = () => {
       const saved = request.result.find(row => row.state === 'completed' && row.items.some(item => item.hash === b.hash));
       for (const [offset, items] of [[1, failedItems.slice(0, 1)], [2, [...failedItems, uncertain]]]) {
-        store.add({ ...saved, id: crypto.randomUUID(), created: saved.created + offset, state: 'uncertain', items });
+        const { capacity, ...legacy } = saved;
+        store.add({ ...legacy, elapsedMs: 0, id: crypto.randomUUID(), created: saved.created + offset, state: 'uncertain', items });
       }
     };
     tx.oncomplete = resolve; tx.onabort = reject;
@@ -141,6 +148,7 @@ try {
   try {
     stubClipboard({ writeText(value) { copied = value; return new Promise(resolve => { resolveCopy = resolve; }); } });
     await until(() => find('active-job').querySelector(copyControl));
+    assert(find('active-spells').hidden && !/capacity|Infinity|NaN|spells\/min|left/.test(find('metrics').textContent), 'old zero-time receipts omit unknowable capacity, rate and ETA');
     const copyButton = find('active-job').querySelector(copyControl), panel = copyButton.closest('[data-failure-details]');
     const preview = panel.querySelector('details'), feedback = panel.querySelector('[role="status"]');
     assert(!preview.open && copyButton.getClientRects().length && preview.querySelector('summary').textContent.includes('first 20 of 22') && preview.querySelectorAll('li').length === 20, 'copy is visible outside the capped disclosure');
@@ -238,6 +246,16 @@ try {
       frame.srcdoc = `<link rel="stylesheet" href="${css}"><style>:root{color-scheme:${theme}}body{margin:0}.application{position:absolute;box-sizing:border-box;display:flex;flex-direction:column;min-height:0;width:540px}.window-content{padding:8px}.standard-form,fieldset{display:flex;flex-direction:column;gap:8px}.form-footer{display:flex;gap:4px}</style><div class="application psh-cache-menu"><div class="window-content">${runningMarkup}</div></div>`;
       document.body.append(frame); await loaded;
       const doc = frame.contentDocument, scrolling = doc.querySelector('.window-content');
+      const disclosure = doc.querySelector('[data-active-spells]'), spellList = disclosure.querySelector('ul');
+      for (let i = 1; i < 32; i++) {
+        const item = doc.createElement('li');
+        item.textContent = 'W'.repeat(80);
+        spellList.append(item);
+      }
+      disclosure.open = true;
+      disclosure.querySelector('summary').focus();
+      assert(doc.activeElement === disclosure.querySelector('summary') && spellList.scrollHeight > spellList.clientHeight && spellList.scrollWidth <= spellList.clientWidth, `bounded keyboard-reachable active list at ${width}px ${theme}`);
+      scrolling.scrollTop = 0;
       for (const verb of ['pause', 'cancel']) {
         const control = doc.querySelector(`[data-verb="${verb}"]`);
         assert(control.getBoundingClientRect().bottom <= height, `${verb} above the fold at ${width}px ${theme}`);
@@ -258,6 +276,24 @@ try {
       frame.remove();
     }
   }
+  failureStatus = undefined;
+  for (const item of [one, another]) item.system.description.value += '<p>Range 30 feet.</p>';
+  app = await mount();
+  find('quantity').value = '0';
+  const firstGate = Promise.withResolvers(), secondGate = Promise.withResolvers();
+  paidGate = firstGate.promise;
+  await until(() => !app.element.querySelector('[data-do="generate"]').disabled);
+  press('generate');
+  await until(() => calls === 4);
+  paidGate = secondGate.promise;
+  firstGate.resolve();
+  await until(() => calls === 5 && /1 saved.*1 active.*spells\/min processed.*about .* left/.test(find('metrics').textContent));
+  find('active-job').querySelector('[data-verb="pause"]').click();
+  await until(() => message().includes('Paused'));
+  assert(find('metrics').textContent.includes('Waiting for in-flight') && !find('metrics').textContent.includes(' left'), 'paused receipts show settling, not ETA');
+  secondGate.resolve();
+  await until(() => message().includes('Completed'));
+  await close(app);
   document.querySelector('#result').textContent = 'PASS';
 } catch (error) {
   document.querySelector('#result').textContent = `FAIL: ${error.stack}`;

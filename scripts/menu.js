@@ -130,12 +130,14 @@ export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
       if (total) progress.value = Math.round(100 * done / total);
       else progress.removeAttribute('value');
       const elapsed = showingJob ? job.elapsedMs : current ? (current.finished ?? Date.now()) - current.started : 0;
-      const eta = total && done > 0 && done < total && (showingJob ? working(job) : session.busy) ? ` · about ${duration(elapsed * (total - done) / done)} left` : '';
+      const rate = showingJob && elapsed > 0 ? done * 60000 / elapsed : 0;
+      const throughput = rate > 0 ? `${rate < 0.1 ? '<0.1' : rate.toFixed(1)} spells/min processed. ` : '';
+      const eta = total && elapsed > 0 && done > 0 && done < total && (showingJob ? working(job) && !job.waiting : session.busy) ? ` · about ${duration(elapsed * (total - done) / done)} left` : '';
       const fraction = total ? `${done}/${total} (${progress.value}%)` : '';
       const idle = elected ? 'No active work.' : 'Only the elected GM can import or generate. Opt in under Configure Settings.';
       const headline = showingJob ? [`${jobName(job)} — ${jobState(job)}.`, fraction, job.waiting || job.reason].filter(Boolean).join(' ')
         : current ? [current.label, fraction].filter(Boolean).join(' ') : idle;
-      const metrics = showingJob ? `${jobCounts(job)} ${job.inFlight} active${job.currentSpell ? ` · ${job.currentSpell}` : ''}. ${!working(job) && job.inFlight ? 'Waiting for in-flight requests and saves to settle. ' : ''}Cost so far: ${job.costKnown ? `about $${job.cost.toFixed(4)} (reported usage)` : 'unknown'}. ` : '';
+      const metrics = showingJob ? `${jobCounts(job)} ${job.inFlight} active${job.capacity ? ` / ${job.capacity} capacity` : ''}. ${throughput}${!working(job) && job.inFlight ? 'Waiting for in-flight requests and saves to settle. ' : ''}Cost so far: ${job.costKnown ? `about $${job.cost.toFixed(4)} (reported usage)` : 'unknown'}. ` : '';
       text(find('activity'), gm ? jobError && !session.busy ? jobError : headline : 'Only GMs can open the Spell Library.');
       text(find('metrics'), gm ? metrics + (!progress.hidden ? `Elapsed ${duration(elapsed)}${eta}.` : '') : '');
       text(find('result'), gm && (showingJob || jobError) && current?.finished && (!current.job || current.error) ? `Last action: ${current.label}` : '');
@@ -151,6 +153,18 @@ export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
       const older = jobs.filter(row => row !== job);
       activeJob.hidden = !job || !showingJob && session.busy;
       updateJobs(activeJob, job ? [job] : [], showingJob);
+      const disclosure = find('active-spells');
+      const names = showingJob ? job.activeSpells : [];
+      if (!names.length && disclosure.contains(document.activeElement)) find('activity').focus();
+      disclosure.hidden = !names.length;
+      const list = disclosure.lastElementChild;
+      if (names.length !== list.children.length || names.some((name, i) => list.children[i].textContent !== name)) {
+        list.replaceChildren(...names.map(name => {
+          const item = document.createElement('li');
+          item.textContent = name;
+          return item;
+        }));
+      }
       jobPanel.hidden = !elected || !older.length;
       if (jobPanel.open || jobList.childElementCount) updateJobs(jobList, older);
     };

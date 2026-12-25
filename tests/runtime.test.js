@@ -1,8 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ID, RequestQueue, isNewMessage, isDesignatedGM, processingGM, initSharing, startSharing, refreshSharing, saveProviderKey, hasProviderKey, testProviderConnection, maintain, summaryPrompt, summaryPromptOverride, canGenerate, localConfig } from '../scripts/runtime.js';
+import { ID, concurrency, RequestQueue, isNewMessage, isDesignatedGM, processingGM, initSharing, startSharing, refreshSharing, saveProviderKey, hasProviderKey, testProviderConnection, maintain, summaryPrompt, summaryPromptOverride, canGenerate, localConfig } from '../scripts/runtime.js';
 
 import { localReadiness, requireLocalReady } from '../scripts/jobs.js';
+
+test('shared request capacity defaults only when unset or invalid and clamps to safe integer bounds', () => {
+  for (const [input, expected] of [[null, 4], ['', 4], [NaN, 4], [1, 1], ['2', 2], [32, 32], [40, 32], [-1, 1], [3.9, 3]]) {
+    assert.equal(concurrency(input), expected);
+  }
+});
 
 test('local cost cap requires both prices before starting paid work', () => {
   const context = { config: { url: 'https://example.invalid/v1/chat/completions', model: 'synthetic' },

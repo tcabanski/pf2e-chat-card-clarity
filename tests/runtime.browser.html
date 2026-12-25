@@ -303,8 +303,17 @@ try {
   const timeout = field(win, 'requestTimeout');
   set(timeout, 181); const beforeInvalid = writes;
   ctl(win, 'save').click(); assert(!timeout.checkValidity() && writes === beforeInvalid, 'local limits validated before writes');
-  set(timeout, 60); set(field(win, 'concurrency'), 3); await save(win);
-  assert(settings.concurrency === 3 && !new FormData(oldForm).has(`${moduleId}.concurrency`), 'old settings form cannot overwrite limits');
+  const count = field(win, 'concurrency'), native = registered.get('concurrency');
+  assert(native.config === false && native.default === 4 && native.range.min === 1 && native.range.max === 32 && native.range.step === 1 && count.value === '2', 'native range and default match limits form without changing existing value');
+  assert(/soft stop thresholds/.test(win.form.textContent) && /All in-flight requests/.test(win.form.textContent), 'processing limits explain soft overshoot');
+  set(timeout, 60);
+  for (const invalid of [0, 33, 1.5]) {
+    set(count, invalid); ctl(win, 'save').click();
+    assert(!count.checkValidity() && writes === beforeInvalid, 'out-of-range and fractional concurrency cannot save');
+  }
+  set(count, 32); await save(win);
+  assert(settings.concurrency === 32 && !new FormData(oldForm).has(`${moduleId}.concurrency`), 'maximum saves and old settings form cannot overwrite limits');
+  set(count, 3); await save(win);
   await close(win);
   oldForm.remove();
   }

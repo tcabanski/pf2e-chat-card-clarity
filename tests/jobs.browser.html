@@ -13,8 +13,8 @@ const assert = (value, message) => { if (!value) throw new Error(message); };
 const assertRejects = async (task, pattern) => assert(await task().then(() => false, error => pattern.test(error.message)), `Expected rejection: ${pattern}`);
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(test) {
-  const deadline = Date.now() + 6000;
-  do { const result = await test(); if (result) return result; await wait(25); } while (Date.now() < deadline);
+  const deadline = performance.now() + 6000;
+  do { const result = await test(); if (result) return result; await wait(25); } while (performance.now() < deadline);
   throw new Error('Timed out waiting for job');
 }
 const settings = { processHere: true, visibility: 'gm', showSummaries: true, autoWorldLibrary: false,
@@ -44,7 +44,7 @@ const compendium = { collection: pack, getIndex: async () => index, getDocument:
   } };
 game.packs.set(pack, compendium);
 game.packs.set('world.private', { getIndex() { throw new Error('Homebrew pack must not be scanned'); } });
-let calls = 0, auth = false, failNetwork = false, omitUsage = false, paidGate, release;
+let calls = 0, auth = false, failNetwork = false, omitUsage = false, paidGate, release, controlled;
 const reply = () => Response.json({ choices: [{ finish_reason: 'stop', message: { content: '{"original":true}' } }], usage: omitUsage ? undefined : { prompt_tokens: 10, completion_tokens: 5 } });
 globalThis.fetch = async (url, options) => {
   url = String(url);
@@ -52,6 +52,7 @@ globalThis.fetch = async (url, options) => {
     calls++;
     const input = JSON.parse(JSON.parse(options.body).messages[1].content);
     assert(input.sections.length && !options.body.includes('Private synthetic note'), 'synthetic provider receives only mechanics');
+    if (controlled) return controlled(input);
     if (paidGate) await paidGate;
     if (auth) return new Response('private error text', { status: 401 });
     if (failNetwork) throw new TypeError('private network detail');
@@ -254,7 +255,7 @@ try {
   settings.inputPrice = 1; settings.outputPrice = 0;
   assert(await submit(await scan()).then(() => false, error => error.providerReason === 'prices') &&
     calls === 12 && (await listJobs()).length === beforeBudget, 'missing prices block job creation and paid work');
-  settings.outputPrice = 2; omitUsage = true;
+  settings.outputPrice = 2; settings.concurrency = 1; omitUsage = true;
   const budgeted = await submit(await scan());
   const unknownCost = await until(async () => { const job = await get(budgeted.id); return job?.state === 'paused' && job.completed === 1 && job; });
   assert(!unknownCost.usageKnown && !unknownCost.costKnown && calls === 13, 'missing usage hides estimate and stops cost-capped batch after saving');
@@ -279,6 +280,104 @@ try {
   for (const item of documents.values()) item.system.description.value += '<p>Range 60 feet.</p>';
   const locked = await submit(await scan(), { limit: 1 });
   assert((await state(locked.id, 'paused')).reason.includes('Unlock') && calls === 14, 'lock checked before paid work');
+  game.packs.get(LIBRARY).locked = false;
+  const now = Date.now;
+  for (const [label, caps, refills] of [
+    ['All high', {}, 10], ['Token', { maxTokens: 105 }, 6], ['Cost', { maxCost: 0.00002 }, 0],
+    ['Time', { maxMinutes: 1 }, 0], ['Provider usage', {}, 0],
+  ]) {
+    documents.clear(); index.length = 0;
+    for (let i = 0; i < 14; i++) {
+      const id = `pool-${i}`;
+      const name = `<b>Pool ${i}</b> https://private.invalid/path ${'x'.repeat(100)}`;
+      index.push({ _id: id });
+      documents.set(id, { id, pack, name, type: 'spell', system: { description: { value: `<p>${label}: Only ${i + 1} creatures can move.</p>` } } });
+    }
+    Object.assign(settings, { concurrency: 4, maxTokens: 100000, maxCost: 100, maxMinutes: 100 }, caps);
+    const requests = [], bodies = new Set();
+    let outstanding = 0, peak = 0, offset = 0;
+    Date.now = () => now() + offset;
+    controlled = async input => {
+      bodies.add(JSON.stringify(input.sections));
+      peak = Math.max(peak, ++outstanding);
+      const gate = Promise.withResolvers();
+      requests.push(gate.resolve);
+      const response = await gate.promise;
+      outstanding--;
+      return response;
+    };
+    try {
+      const job = await submit(await scan());
+      const held = await until(async () => (await get(job.id)).inFlight === 4 && requests.length === 4 && await get(job.id));
+      assert(held.capacity === 4 && held.activeSpells.length === 4 && held.activeSpells.every(name => /^Pool \d+ x+$/u.test(name) && name.length <= 80), 'active names are sanitized and bounded');
+      for (let releaseOne = 1; releaseOne <= refills; releaseOne++) {
+        requests[releaseOne](reply());
+        await until(() => requests.length === 4 + releaseOne);
+        assert(outstanding === 4, 'each completed slot refills at capacity while the first request still hangs');
+      }
+      if (label === 'All high') {
+        for (const i of [11, 12, 13]) requests[i](reply());
+        await until(async () => (await get(job.id)).completed === 13);
+        assert(outstanding === 1 && requests.length === 14 && bodies.size === 14 && peak === 4, 'all other spells finish once while the first request remains held');
+        requests[0](reply());
+        await state(job.id, 'completed');
+        continue;
+      }
+      if (label === 'Time') offset = 61000;
+      omitUsage = label === 'Provider usage';
+      requests[refills + 1](reply());
+      omitUsage = false;
+      const paused = await until(async () => {
+        const row = await get(job.id);
+        return row.state === 'paused' && row.inFlight === 3 && row;
+      });
+      assert(paused.reason.startsWith(label), `${label}: threshold stops claims with work still active`);
+      assert((await navigator.locks.query()).held.some(lock => lock.name.startsWith(`${ID}-jobs:`)), 'checkpoint lock stays held while the pool drains');
+      await assertRejects(() => action(job.id, 'resume'), /in-flight/i);
+      for (const i of [0, refills + 2, refills + 3]) requests[i](reply());
+      const final = await until(async () => { const row = await get(job.id); return row.completed === 4 + refills && row; });
+      assert(final.state === 'paused' && final.inFlight === 0 && final.pending === 14 - final.completed, 'late responses persist while paused');
+      assert(requests.length === final.completed && peak === 4 && bodies.size === requests.length, 'no extra or duplicate paid requests');
+      if (label === 'Provider usage') assert(!final.usageKnown && !final.costKnown && final.inputTokens > 30, 'unknown usage stops claims but late usage is still accounted');
+      else assert(final.inputTokens === 10 * final.completed && final.outputTokens === 5 * final.completed && Math.abs(final.cost - 0.00002 * final.completed) < 1e-12, 'all late usage and cost are accounted');
+      await action(job.id, 'cancel');
+    } finally { Date.now = now; controlled = undefined; }
+  }
+  // A 429 retry and another pending spell both wait for the same per-job rate window.
+  for (const item of documents.values()) item.system.description.value += '<p>Range 120 feet.</p>';
+  Object.assign(settings, { rpm: 2, retryOnce: true, maxTokens: 0, maxCost: 0, maxMinutes: 0 });
+  let offset = 0;
+  Date.now = () => now() + offset;
+  const attempts = [];
+  controlled = input => {
+    const gate = Promise.withResolvers();
+    attempts.push({ body: JSON.stringify(input.sections), release: gate.resolve });
+    return gate.promise;
+  };
+  try {
+    const job = await submit(await scan());
+    await until(() => attempts.length === 2);
+    attempts[1].release(new Response('', { status: 429, headers: { 'Retry-After': '1' } }));
+    await until(async () => (await get(job.id)).inFlight === 1);
+    let checks = 0;
+    IDBDatabase.prototype.transaction = function (...args) {
+      if (this.name === `${ID}-jobs`) checks++;
+      return originalTransaction.apply(this, args);
+    };
+    await wait(600);
+    assert(checks <= 1 && attempts.length === 2, 'idle throttled slots do not repeatedly poll or save the job');
+    offset = 61000;
+    attempts[0].release(reply());
+    await until(() => attempts.length >= 4);
+    assert(attempts.length === 4 && attempts.slice(2).filter(attempt => attempt.body === attempts[1].body).length === 1 && new Set(attempts.map(attempt => attempt.body)).size === 3, 'rate window reopens and retries only the 429 once');
+    await action(job.id, 'cancel');
+    attempts[2].release(reply()); attempts[3].release(reply());
+    const cancelled = await until(async () => { const row = await get(job.id); return row.completed === 3 && row; });
+    assert(cancelled.state === 'cancelled' && cancelled.inputTokens === 30 && attempts.length === 4, 'cancel prevents refills and only successful calls count towards usage');
+  } finally {
+    Date.now = now; controlled = undefined;
+    IDBDatabase.prototype.transaction = originalTransaction;
+  }
   document.querySelector('#result').textContent = 'PASS';
 } catch (error) {
   if (originalPut) cache.put = originalPut;

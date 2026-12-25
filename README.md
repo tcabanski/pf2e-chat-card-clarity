@@ -1,8 +1,14 @@
-# PF2e Chat Card Clarity — v0.9.0
+# PF2e Chat Card Clarity — v0.9.1
 
 Spell chat cards can show a short combat reference without modifying the chat message or removing PF2e rolls, links, and controls. For **Foundry VTT v14** and **PF2e 8.x** (integration based on 8.7.2). Summaries live in one private compendium per world. An AI provider is optional: reading, importing, exporting, and inventory scans do not call one.
 
-## What changes in v0.9.0
+## What changes in v0.9.1
+
+Bulk jobs refill each slot as it finishes instead of waiting for a batch. The shared **Concurrent requests** setting supports 1–32 requests and defaults to 4 when unset. Progress shows active capacity, an expandable list of active spells, measured processing rate, and an estimate when enough work has finished.
+
+**Upgrading from v0.9.0:** Pause or finish jobs and let in-flight work settle before updating. Existing concurrency values, settings, job checkpoints and library exports are preserved; nothing is regenerated or resumed automatically. Review your limits before explicitly resuming a job: budgets no longer reduce concurrency to one.
+
+## What changed in v0.9.0
 
 New replies assign a role to each source section in the same request. Cards use the supplied bullets for choices, phases, ordered steps, degrees of success and other rules. Expand individual choices or all of them. Use **Show original** and **Show summary** with a click, Enter or Space. Native controls move between views and retain their actions.
 
@@ -16,7 +22,7 @@ Only an explicitly classified, untitled introductory paragraph without controls 
 
 1. **While still on v0.7**, finish or cancel outstanding jobs. Wait for any in-flight requests to settle. Turn off automatic requests.
 2. Open **Spell Cache → Cache tools → Export JSON**. Export from the location holding your summaries. For browser-local data, use the original browser profile and Foundry origin. For shared data, use the existing authorized v0.7 setup to export. If you used both, keep both files and review which export should win for matching hashes before importing. Treat the files as private.
-3. Install v0.9.0, then enable it in the destination PF2e world. Once published, use the [v0.9.0 manifest](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.9.0/module.json) in **Setup → Add-on Modules → Install Module**. A fresh installation can skip the export and import steps.
+3. Install v0.9.1, then enable it in the destination PF2e world. Once published, use the [v0.9.1 manifest](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.9.1/module.json) in **Setup → Add-on Modules → Install Module**. A fresh installation can skip the export and import steps.
 4. On a GM browser, enable **Manage summaries in this GM session** in **Configure Settings → PF2e Chat Card Clarity**. Open **Spell Library → Import JSON**. Choose the v4 export, review added/replaced/unchanged counts, then confirm. Check the result and a known card. If a write could not be verified, review the library and re-import the same file; already-applied entries will be counted as unchanged.
 5. A v0.7 v4 export can mix portable `s4:` entries with legacy-only `s3:` entries. Import validates the whole file, counts valid legacy entries as skipped, and stores only the `s4:` entries. Invalid records or older file formats are rejected. Keep the original export; v0.9 does not convert old hashes.
 6. No old database, replica, credentials, or unfinished jobs are migrated or deleted. Installing this module does **not** stop or change the separately hosted v0.7 service. If you want AI, review the browser provider and limits; enter a key for the intended endpoint if needed. The new **Request AI results for new spells** setting starts **off**, even if an older version had automatic requests enabled.
@@ -34,11 +40,11 @@ Only an explicitly classified, untitled introductory paragraph without controls 
 - **Configure AI Provider** saves a full OpenAI-compatible chat completions URL, model, optional key, reasoning effort, and optional prompt override in the current browser. Use HTTPS (HTTP only on loopback); the provider must allow your Foundry origin via CORS. **Test Connection** sends synthetic text and may cost money. Saving settings does not call AI. A blank key preserves the saved key for the exact URL only; use **Clear saved key** to remove it. Browser local storage is not a secure vault.
 - New eligible chats use saved summaries first. Automatic requests for misses require fresh opt-in. Use **Reprocess spell** or **Retry summary** on a card for a confirmed paid attempt. The module sends structured spell mechanics and control labels, not chat history or raw card HTML. Generated output is validated before use; original rules and native controls remain available. Review provider billing and retention before sending homebrew. Exports have no credentials or raw source fields, but summary text can contain private homebrew rules. Opt-in diagnostics exclude keys, URLs, raw source, and raw provider errors.
 
-## Generate in batches
+## Generate summaries in bulk
 
 1. **Scan spell inventory** scans `pf2e.spells-srd` for free; it can be cancelled. Choose **25**, **100**, **Custom**, or **All** (at most 5,000 spells per job). **Generate missing summaries…** confirms the actual paid quantity. **Generate replacements…** is separate and only targets saved versions from the scan. A job does not overwrite an entry that changed after confirmation.
 2. **Current activity** reports scanned or finished counts, saved, failed, skipped, remaining, uncertain requests, and time/cost information when available. Closing the window is safe; **keep the Foundry tab open** to continue a job. Jobs and their checkpoints live in the processing browser; saved results are already in the world. Closing the tab or reloading interrupts browser work. Reopen the library to review and explicitly resume or retry. An uncertain request may have been charged; it won't be replayed automatically. Pause or cancel stops new calls; already-sent requests and in-flight saves can finish. A GM handoff cannot guarantee exactly-once billing for requests already sent.
-3. **Configure Processing Limits** controls timeout (default 60 seconds), parallel requests (default 2), bounded retries, and optional per-job rate, token, estimated USD, and elapsed-time limits. Enter both token prices to use a cost cap. These budgets are not hard billing limits: even one request may exceed the budget, and usage and estimated cost depend on provider reporting. Use provider-side limits as well.
+3. **Configure Processing Limits** controls timeout (default 60 seconds), concurrent requests (1–32, default 4), bounded retries, and per-job rate and budget settings. Token, estimated USD and elapsed-time budgets are soft stop thresholds, not billing caps. Before each new paid request the job checks usage and time accounted so far. All in-flight requests can finish, save and add charges past a limit. Enter both token prices to use a cost budget; missing provider usage stops jobs with a token or cost budget. Use provider-side spending limits if you need a hard cap.
 
 **Failure details** and **Copy failure details** use the same per-spell reasons for current and older jobs. Since v0.8.2, new failures show the final request's elapsed time when known and its HTTP status when observed, including HTTP 200 if the reply is malformed or invalid. Reports omit provider bodies and credentials. A fetch failure without an HTTP response cannot identify the cause; an uncertain request may already have been charged and requires explicit retry. Older entries keep their recorded reasons, and checkpoint recovery cannot fill in missing status or timing.
 
@@ -51,7 +57,7 @@ Node.js 22+, Python 3.10+, and an installed Chromium for the browser checks (`CH
 ```sh
 npm test
 node tests/browser-check.mjs
-python3 tools/build.py --version 0.9.0
+python3 tools/build.py --version 0.9.1
 bash -n tools/release.sh
 git diff --check
 ```

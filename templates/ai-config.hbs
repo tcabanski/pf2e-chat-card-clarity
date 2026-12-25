@@ -5,6 +5,7 @@
     <p class="hint">Saving settings does not send an AI request. Close to discard unsaved changes.</p>
     <fieldset data-config="fields" disabled>
       <legend>{{#if provider}}Provider settings{{else}}Processing limits{{/if}}</legend>
+      {{#unless provider}}<p class="hint">Token, cost and time budgets are soft stop thresholds, not billing caps. All in-flight requests can finish and add charges past a limit.</p>{{/unless}}
       {{#each fields}}
       <div class="psh-setting form-group">
         <label for="{{../id}}-{{key}}">{{label}}</label>

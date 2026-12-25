@@ -139,7 +139,12 @@ function outcome(item, config, cacheStatus, status) {
 const failureStatus = error => error instanceof ProviderError
   ? (['cancelled', 'changed'].includes(error.category) ? 'stale' : `${['cache', 'render'].includes(error.category) ? error.category : `provider-${error.category}`}-failure`)
   : 'cache-failure';
-function concurrency() { return !game.user?.isGM ? 1 : Math.min(4, Math.max(1, Math.trunc(Number(setting('concurrency'))) || 1)); }
+export const CONCURRENCY = { default: 4, range: { min: 1, max: 32, step: 1 } };
+export function concurrency(value = setting('concurrency')) {
+  const count = value == null || value === '' ? CONCURRENCY.default : Number(value);
+  const { min, max } = CONCURRENCY.range;
+  return Number.isFinite(count) ? Math.min(max, Math.max(min, Math.trunc(count))) : CONCURRENCY.default;
+}
 
 // A description hash has at most one outstanding live request in this session.
 export class RequestQueue {
@@ -170,7 +175,7 @@ export class RequestQueue {
     }
   }
 }
-const queue = new RequestQueue(concurrency, refreshActions);
+const queue = new RequestQueue(() => game.user?.isGM ? concurrency() : 1, refreshActions);
 let maintenance = false;
 let manual = false;
 let confirming = false;

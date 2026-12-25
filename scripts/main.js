@@ -1,4 +1,4 @@
-import { ID, onCreateMessage, onRenderMessage, startLiveClock, onDesignationChange, onSummaryPromptChange, initSharing, startSharing, refreshSharing, refreshVisibility, processingGM } from './runtime.js';
+import { ID, CONCURRENCY, onCreateMessage, onRenderMessage, startLiveClock, onDesignationChange, onSummaryPromptChange, initSharing, startSharing, refreshSharing, refreshVisibility, processingGM } from './runtime.js';
 import { CacheMenu } from './menu.js';
 import { ProviderConfig, LimitsConfig, budgets, effortChoices, invalidateConfigLocation } from './config.js';
 import { startJobs } from './jobs.js';
@@ -124,7 +124,7 @@ Hooks.once('init', () => {
   register('requestTimeout', { name: 'Request timeout (seconds)', hint: 'Time limit per provider attempt (5–180 seconds).', type: Number, default: 60, range: { min: 5, max: 180, step: 1 } });
   register('retryOnce', { name: 'Retry new spell requests once', hint: 'Allow one short rate-limit retry or a corrective retry for missing spell controls. Corrective retries may incur extra charges.', type: Boolean, default: true });
   register('debugLogging', { name: 'Debug logging', hint: 'Log request attempts and spell outcomes in the processing GM’s browser only. No rules text, prompt, URL or credentials.', type: Boolean, default: false });
-  register('concurrency', { name: 'Concurrent requests', hint: 'Shared limit for live and compendium requests.', type: Number, default: 2, range: { min: 1, max: 4, step: 1 } });
+  register('concurrency', { name: 'Concurrent requests', hint: 'Shared limit for live and compendium requests.', type: Number, ...CONCURRENCY });
   game.settings.registerMenu(ID, 'cache', {
     name: 'Spell Library', label: 'Open Spell Library', hint: 'Import or export world summaries and manage generation jobs.',
     icon: 'fa-solid fa-book', type: CacheMenu, restricted: true

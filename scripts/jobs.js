@@ -1,4 +1,4 @@
-import { ID, cache, localConfig, isDesignatedGM, beginLocalBatch, endLocalBatch } from './runtime.js';
+import { ID, CONCURRENCY, concurrency, cache, localConfig, isDesignatedGM, beginLocalBatch, endLocalBatch } from './runtime.js';
 import { LibraryError, summaryVersion } from './storage.js';
 import { spellContent } from './content.js';
 import { requestSummary, validateProviderConfig, ProviderError, safeReason } from './provider.js';
@@ -45,7 +45,7 @@ const missingPrices = ({ maxCost, inputPrice, outputPrice }) => maxCost > 0 && !
 export function jobCostWarning() {
   const { rpm, maxTokens, maxCost, maxMinutes, inputPrice, outputPrice } = snapshot().limits;
   const limits = [rpm && `${rpm} requests/min`, maxTokens && `${maxTokens} tokens`, maxCost && `$${maxCost} USD`, maxMinutes && `${maxMinutes} min`].filter(Boolean);
-  return `${limits.length ? `Configured limits: ${limits.join(', ')}. Limits are not hard billing caps.` : 'No job limits are configured.'} ${inputPrice && outputPrice ? 'Cost depends on reported usage.' : 'Cost is unknown without both token prices.'}`;
+  return `${limits.length ? `Configured limits: ${limits.join(', ')}. Token, cost and time budgets are soft stop thresholds. All in-flight work can add charges past a limit.` : 'No job limits are configured.'} ${inputPrice && outputPrice ? 'Cost depends on reported usage.' : 'Cost is unknown without both token prices.'}`;
 }
 const priceMessage = 'Both input and output prices are required for a cost budget.';
 export function localReadiness(context) {
@@ -67,7 +67,7 @@ function snapshot(inventory = false) {
   if (inventory) return { identity, generation, inventoryRevision: cache.inventoryRevision };
   const config = localConfig();
   const limits = Object.fromEntries(['rpm', 'maxTokens', 'maxCost', 'inputPrice', 'outputPrice', 'maxMinutes'].map(k => [k, number(setting(k))]));
-  limits.concurrency = Math.min(4, Math.max(1, Math.trunc(number(setting('concurrency'))) || 1));
+  limits.concurrency = concurrency();
   limits.retryOnce = setting('retryOnce') !== false;
   return { identity, generation, config, limits, revision: JSON.stringify([config.url, config.key, config.model, config.reasoningEffort, config.summaryPrompt, config.requestTimeout, limits]) };
 }
@@ -189,9 +189,10 @@ const records = key => transaction('readonly', rows => rows.filter(row => row.sc
 const update = (key, id, change, all = false) => transaction('readwrite', (rows, store) => {
   const job = rows.find(row => row.id === id && row.scope === key);
   if (!job) throw new LibraryError('Job not found.');
-  change(job, rows);
-  job.updatedAt = Date.now();
-  store.put(job);
+  if (change(job, rows) !== false) {
+    job.updatedAt = Date.now();
+    store.put(job);
+  }
   return job;
 }, all ? undefined : id);
 function stop(job, state, reason = '') {
@@ -207,25 +208,35 @@ function finish(job) {
   if (!active(job.state) && !(job.state === 'paused' && !uncertain && !failed)) return;
   stop(job, uncertain ? 'uncertain' : failed ? 'failed' : 'completed', uncertain ? interrupted : failed ? 'Some spells failed. Retry explicitly.' : '');
 }
+function spellName(value, key) {
+  let name = String(value ?? '');
+  if (key) name = name.replaceAll(key, ' ');
+  return name.replace(/<[^>]*>|(?:\b[\w+.-]+:\/\/|\/\/|\bwww\.)\S+|\S+@\S+|\b(?:s[34]:)?[a-f\d]{64}\b/gi, ' ')
+    .replace(/[^\p{L}\p{N}\p{M} '\-–]+/gu, ' ').replace(/ +/g, ' ').slice(0, 80).trim() || 'Spell';
+}
+function nextAttempt(job, rpm, now) {
+  const limit = Math.max(1, Math.floor(rpm));
+  const oldest = job.calls?.at(-limit);
+  return Math.max(job.nextAt || 0, rpm && oldest > now - 60000 ? oldest + 60000 : 0);
+}
 function publicJob(job) {
   const counts = { pending: 0, skipped: 0, failed: 0, completed: 0, uncertain: 0 };
   for (const item of job.items) counts[pending(item) ? 'pending' : item.state]++;
   const inFlight = job.items.filter(settling);
   return { id: job.id, created: job.created, force: job.force, state: job.state, total: job.items.length, ...counts,
-    inFlight: inFlight.length, currentSpell: inFlight[0]?.name,
-    waiting: active(job.state) && !inFlight.length && (job.nextAt > Date.now() || job.prices?.rpm && job.calls.filter(time => time > Date.now() - 60000).length >= Math.max(1, Math.floor(job.prices.rpm))) ? 'Waiting before the next provider attempt.' : '',
+    inFlight: inFlight.length, capacity: job.capacity,
+    activeSpells: inFlight.slice(0, CONCURRENCY.range.max).map(item => spellName(item.name)),
+    waiting: active(job.state) && !inFlight.length && nextAttempt(job, job.prices?.rpm, Date.now()) > Date.now() ? 'Waiting before the next provider attempt.' : '',
     inputTokens: job.inputTokens, outputTokens: job.outputTokens, usageKnown: job.usageKnown,
     costKnown: job.costKnown === true && job.usageKnown && job.hasUsage === true && Number.isFinite(job.cost), cost: job.cost,
-    elapsedMs: job.elapsedMs + (job.started ? Math.max(0, Date.now() - job.started) : 0), reason: job.reason,
+    elapsedMs: number(job.elapsedMs) + (job.started ? Math.max(0, Date.now() - job.started) : 0), reason: job.reason,
     failures: job.items.filter(item => ['failed', 'uncertain'].includes(item.state)).map(({ name, state, reason }) => ({
       // Older interrupted jobs may have checkpointed names with line breaks or control characters.
-      name: (name ?? '').replace(/<[^>]*>|(?:\b[\w+.-]+:\/\/|\/\/|\bwww\.)\S+|\S+@\S+|\b(?:s[34]:)?[a-f\d]{64}\b/gi, ' ')
-        .replace(/[^\p{L}\p{N}\p{M} '\-–]+/gu, ' ').replace(/ +/g, ' ').slice(0, 80).trim() || 'Spell',
-      state, reason,
+      name: spellName(name), state, reason,
     })) };
 }
-function newJob(key, items, force) {
-  return { id: crypto.randomUUID(), scope: key, created: Date.now(), force, state: 'pending', reason: '',
+function newJob(key, items, force, capacity) {
+  return { id: crypto.randomUUID(), scope: key, created: Date.now(), force, capacity, state: 'pending', reason: '',
     items: items.map(item => ({ ...item, state: 'pending' })),
     inputTokens: 0, outputTokens: 0, usageKnown: true, costKnown: true, cost: 0, elapsedMs: 0, started: 0, calls: [], streak: 0, nextAt: 0 };
 }
@@ -247,7 +258,8 @@ export async function submit(scanResult, { force = false, limit = 0, current = (
   const run = snapshot();
   requireLocalReady(run);
   const key = await digest(context.identity);
-  const job = newJob(key, items, Boolean(force));
+  const job = newJob(key, items, Boolean(force), run.limits.concurrency);
+  job.runId = run.runId = job.id;
   verify(context, true);
   if (!current()) throw new ProviderError('changed');
   let rejected;
@@ -291,8 +303,13 @@ function account(job, usage, estimate, limits) {
   job.cost += (input * limits.inputPrice + output * limits.outputPrice) / 1000000;
 }
 function pause(job, reason) { if (active(job.state)) stop(job, 'paused', reason); }
-async function work(key, job, entry, context) {
-  const change = fn => update(key, job.id, row => fn(row, row.items.find(item => item.id === entry.id)));
+async function work(job, entry, context, updateRow, dispatching) {
+  let claimed = false;
+  const change = fn => updateRow(row => {
+    const item = row.items.find(item => item.id === entry.id);
+    if (!claimed && (row.state !== 'running' || row.runId !== context.runId || item.state !== entry.state || !dispatching())) return false;
+    return fn(row, item);
+  });
   let found;
   try { found = await source(entry.id, context, entry.hash); }
   catch { await change(row => pause(row, valid(context) ? 'Compendium unavailable. Resume to try again.' : changed)); return; }
@@ -323,8 +340,13 @@ async function work(key, job, entry, context) {
     }
   };
   if (entry.state === 'saving') {
-    const claimed = await change((row, item) => { if (active(row.state)) item.settling = true; });
-    if (claimed.items.find(item => item.id === entry.id)?.settling) await save(entry.summary);
+    await change((row, item) => {
+      if (item.state !== 'saving' || item.settling) return false;
+      if (!valid(context)) { pause(row, changed); return; }
+      claimed = item.settling = true;
+      item.name = spellName(found.item.name, context.config.key);
+    });
+    if (claimed) await save(entry.summary);
     return;
   }
   let hit;
@@ -343,20 +365,18 @@ async function work(key, job, entry, context) {
     await change(row => pause(row, !valid(context) ? changed : error instanceof LibraryError ? error.message : cacheFailure));
     return;
   }
-  const name = String(found.item.name ?? 'Spell').replace(/<[^>]*>|\b[\w+.-]+:\/\/\S+|\S+@\S+/g, ' ');
   const estimate = { inputTokens: Math.ceil((JSON.stringify([content.sections, content.context]).length + (context.config.summaryPrompt?.length ?? 0) + 4000) / 4), outputTokens: 8192 };
-  let claimed = false;
   await change((row, item) => {
-    if (!active(row.state) || item.state !== 'pending') return;
+    if (item.state !== 'pending') return false;
     if (!valid(context)) { pause(row, changed); return; }
     const reason = budget(row, limits);
     if (reason) { pause(row, reason); return; }
     const now = Date.now();
+    if (nextAttempt(row, limits.rpm, now) > now) return false;
     row.calls = row.calls.filter(time => time > now - 60000);
-    if (row.nextAt > now || limits.rpm && row.calls.length >= Math.max(1, Math.floor(limits.rpm))) return;
     row.calls.push(now);
     item.state = 'calling';
-    item.name = (context.config.key ? name.replaceAll(context.config.key, ' ') : name).slice(0, 80);
+    item.name = spellName(found.item.name, context.config.key);
     item.estimate = estimate;
     claimed = true;
   });
@@ -406,11 +426,6 @@ async function work(key, job, entry, context) {
     if (rate && failure.retryAfter > 30000) pause(row, 'Provider requested a longer rate-limit delay. Resume explicitly after waiting.');
     if (row.streak >= 3) pause(row, 'Provider failure circuit opened. Retry or resume explicitly.');
     if (!row.usageKnown && (limits.maxTokens || limits.maxCost)) pause(row, budget(row, limits));
-    if (item.state === 'failed') {
-      let name = String(found.item.name ?? 'Spell');
-      if (context.config.key) name = name.replaceAll(context.config.key, ' ');
-      item.name = name.replace(/<[^>]*>|\b[\w+.-]+:\/\/\S+|\S+@\S+/g, ' ').replace(/[^\p{L}\p{N}\p{M} '\-–]/gu, ' ').slice(0, 80).trim() || 'Spell';
-    }
     finish(row);
   });
   if (saveClaimed) await save(summary);
@@ -419,7 +434,8 @@ async function work(key, job, entry, context) {
 async function recover(key) {
   await transaction('readwrite', (rows, store) => {
     for (const job of rows) {
-      if (job.scope !== key || runs.has(job.id)) continue;
+      const context = runs.get(job.id);
+      if (job.scope !== key || context && context.runId === job.runId) continue;
       const calling = job.items.filter(item => item.state === 'calling');
       if (!blocksStart(job)) continue;
       for (const item of job.items) delete item.settling;
@@ -437,8 +453,58 @@ async function recover(key) {
     }
   });
 }
+async function roll(key, job, context) {
+  const { limits } = context;
+  const updateRow = change => update(key, job.id, change);
+  const running = new Map();
+  let wake, failed = false;
+  try {
+    for (;;) {
+      const ready = Promise.withResolvers();
+      wake = ready.resolve;
+      if (failed || runs.get(job.id) !== context) break;
+      if (!valid(context)) { await updateRow(row => { if (row.runId === context.runId) pause(row, changed); }); break; }
+      const occupied = new Set(running.keys());
+      const row = await transaction('readonly', rows => rows[0], job.id);
+      if (runs.get(job.id) !== context || failed) break;
+      if (row.state !== 'running' || row.runId !== context.runId) { runs.delete(job.id); break; }
+      const now = Date.now(), next = nextAttempt(row, limits.rpm, now);
+      const stopped = budget(row, limits);
+      const throttle = !stopped && next > now;
+      const free = limits.concurrency - running.size;
+      const candidates = free ? row.items.filter(item => !occupied.has(item.id) &&
+        (item.state === 'saving' || item.state === 'pending' && !throttle)).slice(0, free) : [];
+      for (const item of candidates) {
+        running.set(item.id, work(row, item, context, updateRow, () => !failed).catch(() => { failed = true; }).finally(() => {
+          running.delete(item.id);
+          wake();
+        }));
+      }
+      const deadline = throttle && limits.maxMinutes
+        ? Math.min(next, row.started + limits.maxMinutes * 60000 - row.elapsedMs) : next;
+      if (!running.size) {
+        if (occupied.size) continue; // A completion raced this read; recheck its checkpoint.
+        if (throttle) context.nextAt = deadline;
+        break;
+      }
+      // Only one wake-up per wave, even if several slots are idle or a call hangs.
+      const delay = throttle && free ? setTimeout(wake, Math.max(1, deadline - now)) : undefined;
+      await ready.promise;
+      clearTimeout(delay);
+    }
+  } catch { failed = true; }
+  finally {
+    // ponytail: a slot covers prep through save; split stages only if save latency becomes a bottleneck.
+    // Drain on shutdown only, while still holding the lock and live exclusion.
+    await Promise.all(running.values());
+  }
+  if (failed) {
+    if (runs.get(job.id) === context) runs.delete(job.id);
+    await recover(key);
+  }
+}
 async function tick() {
-  if (ticking) return;
+  if (ticking || ![...runs.values()].some(context => !valid(context) || !(context.nextAt > Date.now()))) return;
   ticking = true;
   try {
     const identity = scope();
@@ -447,32 +513,35 @@ async function tick() {
     await navigator.locks.request(`${ID}-jobs:${key}`, { ifAvailable: true }, async lock => {
       if (!lock) return;
       check(identity);
+      const authorized = new Map(runs);
       await recover(key);
       for (const job of (await records(key)).sort((a, b) => a.created - b.created)) {
-        if (!active(job.state) || !runs.has(job.id)) { if (!job.items.some(item => item.state === 'calling')) runs.delete(job.id); continue; }
-        const context = runs.get(job.id);
-        if (!valid(context)) { await update(key, job.id, row => pause(row, changed)); runs.delete(job.id); continue; }
-        const row = await update(key, job.id, current => {
-          if (current.state === 'pending') { current.state = 'running'; current.started = Date.now(); }
-          const { inputPrice, outputPrice, rpm } = context.limits;
-        current.prices = { inputPrice, outputPrice, rpm };
-          finish(current);
-        });
-        if (!active(row.state)) continue;
-        const { limits } = context;
-        // Budgeted jobs use a single slot: reported usage is only available after a request.
-        const count = limits.maxTokens || limits.maxCost || limits.maxMinutes ? 1 : limits.concurrency;
-        const workItems = row.items.filter(item => item.state === 'saving' || item.state === 'pending').slice(0, count);
-        if (workItems.length && valid(context) && beginLocalBatch()) {
-          try {
-            const results = await Promise.allSettled(workItems.map(item => work(key, row, item, context)));
-            if (results.some(result => result.status === 'rejected')) {
-              runs.delete(job.id);
-              await recover(key);
-            }
-          } finally { endLocalBatch(); }
+        const context = authorized.get(job.id);
+        if (!context || runs.get(job.id) !== context) continue;
+        if (!active(job.state) || job.runId !== context.runId) {
+          if (!job.items.some(settling)) runs.delete(job.id);
+          continue;
         }
-        break; // One bulk job at a time; no competing provider batches.
+        if (!valid(context)) {
+          await update(key, job.id, row => { if (row.runId === context.runId) pause(row, changed); });
+          if (runs.get(job.id) === context) runs.delete(job.id);
+          continue;
+        }
+        if (context.nextAt > Date.now() || !beginLocalBatch()) break;
+        delete context.nextAt;
+        try {
+          if (job.state === 'pending') await update(key, job.id, current => {
+            if (current.state !== 'pending' || current.runId !== context.runId || runs.get(job.id) !== context) return false;
+            if (!valid(context)) { pause(current, changed); return; }
+            current.state = 'running'; current.started = Date.now();
+            const { inputPrice, outputPrice, rpm, concurrency } = context.limits;
+            current.prices = { inputPrice, outputPrice, rpm };
+            current.capacity = concurrency;
+            finish(current);
+          });
+          await roll(key, job, context);
+        } finally { endLocalBatch(); }
+        break; // One bulk job at a time; no competing provider pools.
       }
     });
   } catch { /* Fail closed; no paid request without a durable claim. */ }
@@ -480,7 +549,7 @@ async function tick() {
     for (const [id, context] of runs) {
       if (valid(context)) continue;
       runs.delete(id);
-      try { await update(await digest(context.identity), id, row => pause(row, changed)); } catch { /* Recovered on next access. */ }
+      try { await update(await digest(context.identity), id, row => { if (row.runId === context.runId) pause(row, changed); }); } catch { /* Recovered on next access. */ }
     }
     ticking = false;
     if (!runs.size) { clearInterval(timer); timer = undefined; }
@@ -517,7 +586,10 @@ export async function action(id, verb, { current = () => true } = {}) {
   checkAction();
   if (!navigator.locks) throw new LibraryError('Browser job locking unavailable.');
   const context = verb === 'resume' || verb === 'retry' ? snapshot() : null;
-  if (context) requireLocalReady(context);
+  if (context) {
+    requireLocalReady(context);
+    context.runId = crypto.randomUUID();
+  }
   await navigator.locks.request(`${ID}-jobs:${key}`, { ifAvailable: true }, async lock => { if (lock) { check(identity); await recover(key); } });
   const row = await update(key, id, (job, rows) => {
     checkAction();
@@ -534,6 +606,8 @@ export async function action(id, verb, { current = () => true } = {}) {
     const hashes = new Set(job.items.filter(pending).map(item => item.hash));
     if (rows.some(other => other.id !== id && other.scope === key && other.items.some(item => hashes.has(item.hash) && (pending(item) && other.state !== 'cancelled' || item.state === 'uncertain')))) throw new LibraryError('Another unfinished job contains these spells.');
     job.streak = 0; job.nextAt = 0;
+    job.runId = context.runId;
+    job.capacity = context.limits.concurrency;
     stop(job, 'pending');
   }, true);
   check(identity);

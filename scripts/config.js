@@ -1,4 +1,4 @@
-import { ID, summaryPromptOverride, hasProviderKey, saveProviderKey, testProviderConnection } from './runtime.js';
+import { ID, CONCURRENCY, concurrency, summaryPromptOverride, hasProviderKey, saveProviderKey, testProviderConnection } from './runtime.js';
 import { DEFAULT_SUMMARY_PROMPT } from './summary.js';
 import { REASONING_EFFORTS, safeReason, validateProviderKey, validateProviderUrl } from './provider.js';
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
@@ -17,7 +17,7 @@ const providerFields = [
 const limitFields = [
   { key: 'requestTimeout', label: 'Request timeout (seconds)', type: 'number', min: 5, max: 180, step: 1 },
   { key: 'retryOnce', label: 'Retry new spell requests once', type: 'checkbox', hint: 'Retries can incur extra charges.' },
-  { key: 'concurrency', label: 'Concurrent requests', type: 'number', min: 1, step: 1 },
+  { key: 'concurrency', label: 'Concurrent requests', type: 'number', ...CONCURRENCY.range, hint: 'Shared by live and bulk generation.' },
   ...budgets.map(([key, label, step]) => ({ key, label, type: 'number', min: 0, step, max: step === 'any' ? 1e12 : Number.MAX_SAFE_INTEGER,
     hint: key.endsWith('Price') ? 'Zero means no price configured, not necessarily free.' : 'Zero disables this limit.' }))
 ];
@@ -40,8 +40,7 @@ class AIConfig extends HandlebarsApplicationMixin(ApplicationV2) {
   async _prepareContext() {
     const provider = this.constructor.provider === true;
     return { allowed: gm(), provider, id: this.id,
-      fields: provider ? (providerFields)
-        : limitFields.map(field => field.key === 'concurrency' ? { ...field, max: 4 } : field),
+      fields: provider ? providerFields : limitFields,
       saveLabel: provider ? 'Save provider' : 'Save limits' };
   }
 
@@ -117,7 +116,7 @@ class AIConfig extends HandlebarsApplicationMixin(ApplicationV2) {
       for (const [name, control] of Object.entries(fields)) {
         if (control === prompt) continue;
         if (control.type === 'checkbox') control.checked = Boolean(data[name]);
-        else control.value = data[name] ?? '';
+        else control.value = name === 'concurrency' ? concurrency(data[name]) : data[name] ?? '';
       }
       if (!provider) return;
       const initial = summaryPromptOverride();

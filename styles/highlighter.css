@@ -72,6 +72,11 @@
 
 .psh-cache-content progress { display: block; width: 100%; }
 .psh-cache-content [data-metrics] { font-variant-numeric: tabular-nums; }
+.psh-cache-content [data-active-spells] > ul {
+  max-block-size: min(10rem, 25vh);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
 .psh-cache-content [data-jobs] > section + section { margin-block-start: 1rem; }
 .psh-cache-content .psh-actions { flex-wrap: wrap; }
 .psh-cache-content .psh-actions > button { flex: 1 1 8rem; }
