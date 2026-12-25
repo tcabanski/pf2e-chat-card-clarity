@@ -55,7 +55,8 @@ export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
         ];
         const signature = JSON.stringify([id, verbs, jobBlocks(), Boolean(session.busy), failures]);
         if (row.dataset.signature !== signature) {
-          const focus = row.contains(document.activeElement) && document.activeElement.dataset.verb;
+          const focused = row.contains(document.activeElement) && document.activeElement;
+          const focus = focused && (focused.dataset.verb || focused.closest('[data-failure-details]') && 'copy-failures');
           row.dataset.signature = signature;
           const heading = document.createElement('h3');
           heading.tabIndex = -1;
@@ -71,12 +72,40 @@ export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
           buttons.hidden = !verbs.length;
           row.replaceChildren(heading, copy, buttons);
           if (failures.length) {
+            const panel = document.createElement('div'), controls = document.createElement('div');
+            panel.dataset.failureDetails = '';
             const detail = document.createElement('details'), label = document.createElement('summary'), list = document.createElement('ul');
-            label.textContent = 'Failure details'; detail.append(label, list);
-            for (const failure of failures.slice(0, 20)) { const item = document.createElement('li'); item.textContent = `${failure.name}: ${failure.reason}`; list.append(item); }
-            row.append(detail);
+            const line = ({ name, state, reason }) => `${state === 'uncertain' ? 'Uncertain' : 'Failed'} — ${name}: ${reason}`;
+            label.textContent = failures.length > 20 ? `Failure details (first 20 of ${failures.length})` : 'Failure details';
+            detail.append(label, list);
+            for (const failure of failures.slice(0, 20)) { const item = document.createElement('li'); item.textContent = line(failure); list.append(item); }
+            const copyButton = document.createElement('button'), feedback = document.createElement('p'), fallback = document.createElement('textarea');
+            copyButton.type = 'button'; copyButton.dataset.copyFailures = ''; copyButton.textContent = 'Copy failure details';
+            feedback.setAttribute('role', 'status');
+            fallback.setAttribute('aria-label', 'Failure details to copy');
+            fallback.readOnly = fallback.hidden = true;
+            controls.append(detail, copyButton);
+            panel.append(controls, feedback, fallback);
+            row.append(panel);
+            const current = () => !signal.aborted && sameScope() && isDesignatedGM() && root.contains(copyButton) && !copyButton.closest('[hidden], details:not([open])');
+            let copying = false;
+            copyButton.onclick = async () => {
+              if (copying || !current()) return;
+              copying = true;
+              feedback.textContent = fallback.value = ''; fallback.hidden = true;
+              const report = failures.map(line).join('\n');
+              try {
+                await navigator.clipboard.writeText(report);
+                if (current()) feedback.textContent = 'Failure details copied.';
+              } catch {
+                if (!current()) return;
+                feedback.textContent = 'Could not copy automatically. Press Ctrl+C or Cmd+C to copy the selected text.';
+                fallback.value = report; fallback.hidden = false;
+                fallback.focus(); fallback.select(); fallback.scrollTop = 0;
+              } finally { copying = false; }
+            };
           }
-          if (focus) ((row.dataset.id === id && row.querySelector(`[data-verb="${focus}"]:enabled`)) || (primary ? find('activity') : heading)).focus();
+          if (focus) ((row.dataset.id === id && row.querySelector(focus === 'copy-failures' ? '[data-copy-failures]' : `[data-verb="${focus}"]:enabled`)) || (primary ? find('activity') : heading)).focus();
           row.dataset.id = id;
         }
         row.children[0].hidden = primary;
@@ -123,7 +152,7 @@ export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
       activeJob.hidden = !job || !showingJob && session.busy;
       updateJobs(activeJob, job ? [job] : [], showingJob);
       jobPanel.hidden = !elected || !older.length;
-      if (!jobPanel.hidden && jobPanel.open) updateJobs(jobList, older);
+      if (jobPanel.open || jobList.childElementCount) updateJobs(jobList, older);
     };
 
     const poll = async () => {

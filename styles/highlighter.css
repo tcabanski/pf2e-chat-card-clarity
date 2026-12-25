@@ -75,6 +75,16 @@
 .psh-cache-content [data-jobs] > section + section { margin-block-start: 1rem; }
 .psh-cache-content .psh-actions { flex-wrap: wrap; }
 .psh-cache-content .psh-actions > button { flex: 1 1 8rem; }
+.psh-cache-content [data-failure-details] { overflow-wrap: anywhere; }
+.psh-cache-content [data-failure-details] > div { display: flex; flex-wrap: wrap; align-items: start; gap: 4px; }
+.psh-cache-content [data-failure-details] details { flex: 1 1 8rem; min-width: 0; }
+.psh-cache-content [data-failure-details] button {
+  width: auto; max-width: 100%; white-space: normal;
+  --button-hover-background-color: var(--color-warm-3);
+  --button-hover-text-color: var(--color-light-1);
+}
+.psh-cache-content [data-failure-details] :is(button, summary) { min-height: 44px; }
+.psh-cache-content [data-failure-details] textarea { box-sizing: border-box; width: 100%; min-height: 5rem; resize: vertical; user-select: text; }
 .psh-cache-content details > summary { display: list-item; list-style: revert; cursor: pointer; }
 .psh-cache-content details > summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 :is(.psh-cache-content, .psh-ai-config) [hidden], .psh-setting[hidden] {

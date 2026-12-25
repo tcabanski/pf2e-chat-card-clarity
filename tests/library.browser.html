@@ -5,7 +5,8 @@
 <pre id="result">RUNNING</pre>
 <script type="module">
 import { worldFixture } from './world-fixture.js';
-import { cache, initSharing, startSharing, isDesignatedGM } from '../scripts/runtime.js';
+import { ID, cache, initSharing, startSharing, isDesignatedGM } from '../scripts/runtime.js';
+import { ProviderError, safeReason } from '../scripts/provider.js';
 import { spellContent } from '../scripts/content.js';
 const assert = (condition, description) => { if (!condition) throw new Error(description); };
 const until = async predicate => {
@@ -109,6 +110,72 @@ try {
     const data = JSON.parse(await exported.text());
     assert(filename.endsWith('.json') && data.version === 4 && data.entries.length === 2 && calls === 1, 'JSON export covers all saved versions without AI');
   } finally { URL.createObjectURL = createUrl; HTMLAnchorElement.prototype.click = click; }
+  assert(!app.element.querySelector('[data-failure-details]'), 'successful job has no failure controls');
+
+  // Seed v0.8.0-style checkpoints beside the completed job, without making more requests.
+  const failedReason = safeReason(new ProviderError('placeholders', 400, 0, { missing: 2, duplicate: 0, unexpected: 1 }));
+  const uncertainReason = 'Interrupted provider request; charge unknown. Retry explicitly.';
+  const failedItems = Array.from({ length: 21 }, (_, i) => ({ name: `Synthetic spell ${i + 1}`, state: 'failed', reason: failedReason }));
+  const uncertain = { name: '<b>Synthetic\nspell 22</b>\u202e https://synthetic.invalid/path s4:' + 'a'.repeat(64), state: 'uncertain', reason: uncertainReason };
+  const db = await new Promise((resolve, reject) => {
+    const request = indexedDB.open(`${ID}-jobs`, 1);
+    request.onsuccess = () => resolve(request.result); request.onerror = reject;
+  });
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction('jobs', 'readwrite'), store = tx.objectStore('jobs'), request = store.getAll();
+    request.onsuccess = () => {
+      const saved = request.result.find(row => row.state === 'completed' && row.items.some(item => item.hash === b.hash));
+      for (const [offset, items] of [[1, failedItems.slice(0, 1)], [2, [...failedItems, uncertain]]]) {
+        store.add({ ...saved, id: crypto.randomUUID(), created: saved.created + offset, state: 'uncertain', items });
+      }
+    };
+    tx.oncomplete = resolve; tx.onabort = reject;
+  });
+  db.close();
+  const expected = [...failedItems.map(({ name }) => `Failed — ${name}: ${failedReason}`), `Uncertain — Synthetic spell 22: ${uncertainReason}`].join('\n');
+  const copyControl = '[data-copy-failures]';
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  let copied, resolveCopy, rejectCopy, failureMarkup;
+  const stubClipboard = value => Object.defineProperty(navigator, 'clipboard', { configurable: true, value });
+  try {
+    stubClipboard({ writeText(value) { copied = value; return new Promise(resolve => { resolveCopy = resolve; }); } });
+    await until(() => find('active-job').querySelector(copyControl));
+    const copyButton = find('active-job').querySelector(copyControl), panel = copyButton.closest('[data-failure-details]');
+    const preview = panel.querySelector('details'), feedback = panel.querySelector('[role="status"]');
+    assert(!preview.open && copyButton.getClientRects().length && preview.querySelector('summary').textContent.includes('first 20 of 22') && preview.querySelectorAll('li').length === 20, 'copy is visible outside the capped disclosure');
+    copyButton.focus(); copyButton.click();
+    assert(document.activeElement === copyButton && copied === expected && !feedback.textContent, 'click writes all and only sanitized per-item lines without premature success');
+    resolveCopy(); await until(() => feedback.textContent === 'Failure details copied.');
+    stubClipboard({ writeText: () => Promise.reject(new DOMException('Denied', 'NotAllowedError')) });
+    copyButton.click();
+    const fallback = panel.querySelector('textarea');
+    await until(() => !fallback.hidden);
+    assert(fallback.readOnly && fallback.getAttribute('aria-label') && fallback.value === expected && document.activeElement === fallback && fallback.selectionStart === 0 && fallback.selectionEnd === expected.length && feedback.textContent.includes('Ctrl+C or Cmd+C'), 'denied write offers labeled, preselected manual copy');
+    failureMarkup = panel.outerHTML;
+
+    find('job-panel').open = true;
+    await until(() => find('jobs').querySelector(copyControl));
+    const [older, successful] = find('jobs').children;
+    assert(!successful.querySelector(copyControl) && !older.querySelector('details').open, 'older failures have a separate copy button; older success has none');
+    stubClipboard({ writeText: async value => { copied = value; } });
+    older.querySelector(copyControl).click();
+    assert(copied === expected.split('\n')[0], 'older copy contains only that job’s failures');
+    await until(() => older.querySelector('[role="status"]').textContent === 'Failure details copied.');
+    stubClipboard(undefined);
+    older.querySelector(copyControl).click();
+    assert(older.querySelector('textarea').value === copied && !older.querySelector('textarea').hidden, 'missing clipboard uses manual copy');
+
+    stubClipboard({ writeText: () => new Promise((_, reject) => { rejectCopy = reject; }) });
+    copyButton.click();
+    settings.processHere = false;
+    document.dispatchEvent(new Event('psh-processor-change'));
+    rejectCopy(new Error('Synthetic denial')); await Promise.resolve();
+    assert(!app.element.querySelector(copyControl) && fallback.hidden && !fallback.value && calls === 1 && server.writes === 3, 'role loss clears copy controls without late fallback or work');
+  } finally {
+    settings.processHere = true;
+    if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+    else delete navigator.clipboard;
+  }
   await close(app);
 
   // A fresh document realm with a different GM, independent module state and no provider.
@@ -142,6 +209,13 @@ try {
       }
       const button = doc.querySelector('[data-do="export"]'); button.focus();
       assert(doc.activeElement === button && scrolling.scrollWidth <= scrolling.clientWidth, `focus and no horizontal clipping at ${width}px ${theme}`);
+      doc.querySelector('[data-active-job]').insertAdjacentHTML('beforeend', failureMarkup);
+      const copy = doc.querySelector(copyControl), manual = doc.querySelector('[data-failure-details] textarea');
+      copy.focus();
+      assert(doc.activeElement === copy && copy.getBoundingClientRect().width <= scrolling.clientWidth, `copy fits and takes focus at ${width}px ${theme}`);
+      doc.querySelector('[data-failure-details] details').open = true;
+      manual.value = expected; manual.focus(); manual.select();
+      assert(doc.activeElement === manual && scrolling.scrollWidth <= scrolling.clientWidth, `open preview and manual copy fit at ${width}px ${theme}`);
       const bottom = doc.querySelector('[data-do="overwrite"]');
       bottom.disabled = false; bottom.closest('details').open = true;
       bottom.focus(); scrolling.scrollTop = scrolling.scrollHeight;

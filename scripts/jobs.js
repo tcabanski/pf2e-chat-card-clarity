@@ -215,7 +215,12 @@ function publicJob(job) {
     inputTokens: job.inputTokens, outputTokens: job.outputTokens, usageKnown: job.usageKnown,
     costKnown: job.costKnown === true && job.usageKnown && job.hasUsage === true && Number.isFinite(job.cost), cost: job.cost,
     elapsedMs: job.elapsedMs + (job.started ? Math.max(0, Date.now() - job.started) : 0), reason: job.reason,
-    failures: job.items.filter(item => ['failed', 'uncertain'].includes(item.state)).map(item => ({ name: item.name ?? 'Spell', reason: item.reason })) };
+    failures: job.items.filter(item => ['failed', 'uncertain'].includes(item.state)).map(({ name, state, reason }) => ({
+      // Older interrupted jobs may have checkpointed names with line breaks or control characters.
+      name: (name ?? '').replace(/<[^>]*>|(?:\b[\w+.-]+:\/\/|\/\/|\bwww\.)\S+|\S+@\S+|\b(?:s[34]:)?[a-f\d]{64}\b/gi, ' ')
+        .replace(/[^\p{L}\p{N}\p{M} '\-–]+/gu, ' ').replace(/ +/g, ' ').slice(0, 80).trim() || 'Spell',
+      state, reason,
+    })) };
 }
 function newJob(key, items, force) {
   return { id: crypto.randomUUID(), scope: key, created: Date.now(), force, state: 'pending', reason: '',
