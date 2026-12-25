@@ -248,3 +248,14 @@ test('without a DOM, restricted raw spell, flavor and message markup fail closed
     [{ content: '<p hidden="true>Hidden</p>' }, false], [{}, true]
   ]);
 });
+
+test('role decisions survive shared history, malformed roles stay private', async () => {
+  const w = world(), gm = w.add('gm', 4), player = w.add('p', 1);
+  gm.start(); player.start(); await flush();
+  gm.summary = { sections: [{ id: 0, role: 'mechanics', bullets: ['Move 10 ft.'] }] };
+  await player.sharing.request('cast', hash);
+  assert.deepEqual(player.painted, [{ sourceHash: hash, summary: gm.summary }]);
+  gm.summary.sections[0].role = 'unknown';
+  await player.sharing.request('cast', hash);
+  assert.equal(player.painted.length, 1);
+});

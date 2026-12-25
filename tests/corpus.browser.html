@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Spell corpus</title>
+<link rel="stylesheet" href="../styles/highlighter.css">
+<pre id="result">RUNNING</pre>
+<section id="card"></section>
+<script type="module">
+import { spells, reply } from './spell-corpus.js';
+import { spellContent } from '../scripts/content.js';
+import { showSummary, clearSummary } from '../scripts/summary.js';
+import { requestSummary } from '../scripts/provider.js';
+import { SpellCache } from '../scripts/storage.js';
+import { worldFixture } from './world-fixture.js';
+
+const card = document.querySelector('#card'), result = document.querySelector('#result');
+worldFixture(globalThis.game = { world: { id: 'fixtures' }, user: { id: 'reader', isGM: true }, packs: new Map() });
+const cache = new SpellCache(() => true);
+let current;
+const check = (condition, message) => { if (!condition) throw new Error(current + ' — ' + message); };
+try {
+  for (const [name, html, rows, checks] of spells) {
+    current = name;
+    const content = await spellContent({ type: 'spell', system: { description: { value: html } } });
+    let calls = 0;
+    globalThis.fetch = async () => { calls++; return reply(rows); };
+    const summary = await requestSummary(content, { model: 'fixture', url: 'https://offline.invalid' });
+    check(calls === 1, 'one request');
+    await cache.put(content.hash, content.sections, summary);
+    const saved = await cache.get(content.hash, content.sections);
+    card.innerHTML = html
+      .replace(/@UUID\[([^\]]+)\]\{([^}]+)\}/g, '<a data-uuid="$1">$2</a>')
+      .replace(/@Check\[(\w+)\]\{([^}]+)\}/g, '<a data-pf2-check="$1">$2</a>')
+      .replace(/@Damage\[.+?\]\{([^}]+)\}/g, '<a class="inline-damage">$1</a>')
+      .replace(/@Template\[.+?\]\{([^}]+)\}/g, '<a data-effect-area>$1</a>')
+      .replace(/\[\[.+?\]\]\{([^}]+)\}/g, '<a class="inline-roll">$1</a>');
+    const nodes = [...card.querySelectorAll('a')], original = [...card.childNodes];
+    const status = showSummary(card, content, saved);
+    check(status === (rows.some(([role]) => role === 'original') ? 'partial-original' : 'displayed'), status);
+    const view = card.querySelector('.psh-summary');
+    check(view.querySelectorAll('tbody tr').length === rows.filter(([role]) => role === 'outcome').length, 'degree count');
+    check(view.querySelectorAll('details').length === rows.filter(([role]) => role === 'choice').length, 'choice count');
+    if (rows[0][0] === 'flavor') check(!view.textContent.includes(content.sections[0].text), 'intro omitted');
+    for (const [selector, expected] of checks) {
+      check([...view.querySelectorAll(selector)].some(n => n.textContent.includes(expected)), selector + ' missing ' + expected);
+    }
+    check(nodes.every(n => view.contains(n)), 'live controls');
+    view.querySelector('.psh-summary-expand')?.click();
+    for (const width of [320, 390, 960]) {
+      card.style.width = width + 'px';
+      check(card.scrollWidth <= card.clientWidth, 'overflow at ' + width);
+    }
+    const toggle = card.querySelector('button.psh-summary-toggle');
+    toggle.focus();
+    toggle.click();
+    check(document.activeElement === toggle && original.every(n => card.contains(n)), 'original and focus');
+    toggle.click();
+    check(nodes.every(n => view.contains(n)), 'restored controls');
+    clearSummary(card);
+    check(original.every((n, i) => card.childNodes[i] === n), 'cleanup');
+  }
+  result.textContent = 'PASS';
+} catch (error) {
+  result.textContent = current + ': ' + error.stack;
+  throw error;
+}
+</script>
+</html>

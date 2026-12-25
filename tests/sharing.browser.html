@@ -7,7 +7,7 @@
 import { createSharing } from '../scripts/sharing.js';
 const result = document.getElementById('result');
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
-const summary = { sections: [{ id: 0, bullets: ['Move 10 feet.'] }] };
+const summary = { sections: [{ id: 0, role: 'mechanics', bullets: ['Move 10 feet.'] }] };
 const hash = 's3:0123456789abcdef';
 const spell = () => ({ id: 'cast', visible: true, isContentVisible: true, isRoll: false, blind: false,
   whisper: [], content: '<p>Move 10 feet.</p>', flavor: '', item: { type: 'spell', system: { description: { value: '<p>Move 10 feet.</p>' } } } });

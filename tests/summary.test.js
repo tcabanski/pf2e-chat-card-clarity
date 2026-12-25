@@ -68,8 +68,14 @@ test('custom style cannot replace structured output and mechanics guardrails', (
   const prompt = effectiveSummaryPrompt('Custom style');
   assert.match(prompt, /^Custom style\n\nReturn only JSON/);
   assert.match(prompt, /Preserve ALL mechanical effects/);
-  assert.match(prompt, /exactly once in its own source section/);
-  assert.match(prompt, /\{"sections":\[\{"id":0,"bullets":/);
+  for (const instructions of [prompt, effectiveSummaryPrompt()]) {
+    assert.match(instructions, /exactly once in its own source section/);
+    assert.match(instructions, /document links .*in source order across bullets/);
+    assert.match(instructions, /Independent links can be summarized/);
+    assert.match(instructions, /risky comparisons, ambiguity or uncertain roles, use role original with "bullets":\[\]/);
+    assert.match(instructions, /no placeholders for original or flavor/);
+  }
+  assert.match(prompt, /\{"sections":\[\{"id":0,"role":"mechanics","bullets":/);
 });
 
 test('reordering within a section and explicit original are valid', () => {
@@ -79,10 +85,31 @@ test('reordering within a section and explicit original are valid', () => {
   assert.deepEqual(validateSummary({ original: true }, source('Unsafe to shorten.')), { original: true });
 });
 
-test('empty sections only for unmistakable descriptive prose', () => {
-  const intro = 'You distort time itself.';
-  assert.deepEqual(validateSummary(response([], ['Target: 1 creature.']), source(intro, 'Target one creature.')), response([], ['Target: 1 creature.']));
-  for (const text of ['You distort time for 1 round.', 'You distort time for one round.', 'You summon a Large creature.', 'You distort time only for foes.', 'You distort time. {{0}}', 'Choose one form.', 'You distort time until the target moves.', 'You create difficult terrain.', 'You create darkness.', 'You alter the target’s attitude.', 'You bend light to become invisible.']) assert.throws(() => validateSummary(response([]), source(text)));
-  for (const kind of ['outcome', 'choice', 'phase', 'step']) assert.throws(() => validateSummary(response([]), [{ id: 0, kind, title: '', text: intro }]));
-  assert.throws(() => validateSummary(response([]), [{ id: 0, kind: 'common', title: 'Heightened (+1)', text: intro }]));
+test('only explicit flavor may omit a structurally eligible introduction', () => {
+  const value = { sections: [{ id: 0, role: 'flavor', bullets: [] }, { id: 1, role: 'restriction', bullets: ['No light'] }] };
+  const sections = source('Silver sighs.', 'Light forbidden.');
+  assert.equal(validateSummary(value, sections), value);
+  const old = response([], ['No light']);
+  assert.equal(validateSummary(old, sections), old);
+  for (const change of [{ title: 'Anathema' }, { group: 0 }, { text: '{{0}}' },
+    ...['outcome', 'choice', 'phase', 'step', 'trigger', 'restriction', 'heightening'].map(kind => ({ kind }))]) {
+    assert.throws(() => validateSummary(value, [{ ...sections[0], ...change }, sections[1]]));
+  }
+  for (const role of ['mixed', 'mechanics', 'choice', 'trigger', 'outcome', 'restriction', 'step', 'phase', 'heightening']) {
+    assert.throws(() => validateSummary({ sections: [{ id: 0, role, bullets: [] }, value.sections[1]] }, sections));
+  }
+  assert.throws(() => validateSummary({ sections: [value.sections[0], old.sections[1]] }));
+  assert.throws(() => validateSummary({ sections: [old.sections[0], value.sections[1]] }));
+  assert.throws(() => validateSummary({ sections: [value.sections[0]] }));
+});
+
+test('source-restored placeholders cannot be duplicated, stolen or dropped', () => {
+  const sections = source('Keep {{0}}.', 'Move {{1}}.');
+  const original = { id: 0, role: 'original', bullets: [] };
+  const value = { sections: [original, { id: 1, role: 'step', bullets: ['Move {{1}}'] }] };
+  assert.equal(validateSummary(value), value);
+  assert.equal(validateSummary(value, sections), value);
+  for (const bullet of ['{{0}}', '{{1}} {{0}}', '{{2}}', 'Move']) {
+    assert.throws(() => validateSummary({ sections: [original, { id: 1, role: 'step', bullets: [bullet] }] }, sections), SummaryPlaceholderError);
+  }
 });

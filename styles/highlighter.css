@@ -238,7 +238,6 @@ button.psh-setting:focus-visible {
 }
 .psh-summary details > summary::marker { content: normal; }
 .psh-summary details[open] > summary { font-weight: bold; }
-.psh-summary-option-hint { font-size: .9em; font-weight: normal; }
 .psh-summary > button {
   min-width: 0;
   max-width: 100%;
@@ -258,7 +257,7 @@ button.psh-setting:focus-visible {
 button.psh-summary-toggle:not(.psh-summary > button) { display: block; width: auto; max-width: 100%; min-height: 32px; height: auto; margin: .25em 0; padding: 2px 8px; font: inherit; color: inherit; background: transparent; border: 0; text-decoration: underline; cursor: pointer; white-space: normal; }
 .pf2e.chat-card button.psh-summary-toggle:not(.psh-summary > button):is(:hover, :focus) { color: inherit; background: transparent; text-shadow: none; box-shadow: none; }
 .pf2e.chat-card button.psh-summary-toggle:not(.psh-summary > button):focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
-@media (any-pointer: coarse) { button.psh-summary-toggle:not(.psh-summary > button) { min-height: 44px; min-width: 44px; } }
+@media (any-pointer: coarse), (max-width: 700px) { button.psh-summary-toggle:not(.psh-summary > button) { min-height: 44px; min-width: 44px; } }
 
 .psh-summary-outcomes {
   width: 100%;

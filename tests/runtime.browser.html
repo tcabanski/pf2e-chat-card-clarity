@@ -19,7 +19,7 @@ game.users = Object.assign([game.user], {
   getDesignatedUser(predicate) { return this.filter(predicate).find(user => user.active && user.isGM); }
 });
 game.socket = { on() {}, emit() {} };
-const structured = (sections, bullets) => ({ sections: sections.map(({ id, text }) => ({ id, bullets: bullets ?? [text] })) });
+const structured = (sections, bullets) => ({ sections: sections.map(({ id, text }) => ({ id, role: 'mechanics', bullets: bullets ?? [text] })) });
 const requestData = options => JSON.parse(JSON.parse(options.body).messages[1].content);
 const reply = value => Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(value) } }] });
 let calls = 0;
@@ -553,7 +553,7 @@ try {
   const nativeHTML = 'Use <span data-pf2-action="trip">Trip<i class="fa-solid fa-comment" data-action="repost" aria-hidden="true"></i></span>; <div data-pf2-checkgroup><a data-pf2-check="fortitude">Fortitude</a><br><a data-pf2-check="reflex">Reflex</a></div>. <a data-pf2-check="reflex"><span class="label">Reflex</span> DC 27</a>.' + flavor;
   const nativeContent = await spellContent(item(nativeRaw));
   assert(nativeContent.tokens.length === 3 && nativeContent.text === 'Use {{0}}; {{1}}. {{2}}.' + flavor, 'native action and group each have one token');
-  const nativeBullets = ['Arrive: Use {{0}}.', 'Failure: {{1}}.', 'Heightened (+1): {{2}}.', 'When you arrive, use this: yes.', 'This label is deliberately far too long to emphasize as a short mechanical label: plain.'];
+  const nativeBullets = ['Arrive: Use {{0}}.', 'Failure: {{1}}.', 'Heightened (+1): {{2}}.', 'When you arrive you can use this action: yes.', 'This label is deliberately far too long to emphasize as a short mechanical label: plain.'];
   const nativeRoot = makeCard(nativeHTML), nativeSection = nativeRoot.querySelector('section');
   const nativeNodes = [...nativeSection.childNodes];
   const nativeControls = [...nativeSection.querySelectorAll('[data-pf2-action], [data-pf2-checkgroup], a[data-pf2-check]:not([data-pf2-checkgroup] a)')];
@@ -742,7 +742,7 @@ try {
   complexRoot.querySelector('p:last-child').outerHTML = choiceMarkup('html');
   const complexContent = await spellContent(complex.item);
   const controls = [...complexRoot.querySelectorAll('a')];
-  assert(complexContent.tokens.length === 35 && controls.length === 35 && complexContent.sections.filter(section => section.kind === 'choice').length === 7, 'seven choices with 35 synthetic placeholders and controls');
+  assert(complexContent.tokens.length === 35 && controls.length === 35 && complexContent.sections.filter(section => section.group === section.id).length === 7, 'seven choices with 35 synthetic placeholders and controls');
   let attempts = 0;
   const diagnostics = [];
   const originalDebug = console.debug;
@@ -752,6 +752,9 @@ try {
     const body = JSON.parse(options.body);
     assert(body.max_tokens === 8192, 'larger output budget');
     const result = structured(requestData(options).sections);
+    for (const { id, group } of requestData(options).sections) {
+      if (group !== undefined) result.sections[id].role = id === group ? 'choice' : 'phase';
+    }
     const data = requestData(options);
     if (++attempts === 1) {
       const missing = new Set(data.context.slice(0, 29).map(c => c.id));

@@ -160,7 +160,7 @@ test('test connection uses current values, never sends a saved key to a differen
   let status = 200;
   t.mock.method(globalThis, 'fetch', async (endpoint, options) => {
     calls.push([endpoint, options.headers.Authorization, JSON.parse(options.body)]);
-    return status === 200 ? Response.json({ choices: [{ message: { content: JSON.stringify({ sections: [{ id: 0, bullets: ['Movement: Once per turn.'] }] }) } }] }) : new Response('private detail', { status });
+    return status === 200 ? Response.json({ choices: [{ message: { content: JSON.stringify({ sections: [{ id: 0, role: 'mechanics', bullets: ['Movement: Once per turn.'] }] }) } }] }) : new Response('private detail', { status });
   });
   saveProviderKey(url, 'synthetic-key');
   const original = [...rows];

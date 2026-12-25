@@ -8,9 +8,9 @@ const sections = [
   { id: 1, kind: 'outcome', title: 'Failure', text: 'Use {{1}}.' },
 ];
 const content = { sections, context: [{ id: '{{0}}', type: 'UUID', label: 'Force Barrage' }, { id: '{{1}}', type: 'UUID', label: 'Shield' }], tokens: ['private-token'], hash: 'private-hash', text: 'private-source' };
-const value = { sections: [{ id: 0, bullets: ['Use {{0}}.'] }, { id: 1, bullets: ['Use {{1}}.'] }] };
-const wire = { sections: [{ id: 0, bullets: ['Use [LINK_0_FORCE_BARRAGE].'] }, { id: 1, bullets: ['Use [LINK_1_SHIELD].'] }] };
-const swapped = { sections: [{ id: 0, bullets: ['Both {{0}} {{1}}.'] }, { id: 1, bullets: ['Failure.'] }] };
+const value = { sections: [{ id: 0, role: 'mechanics', bullets: ['Use {{0}}.'] }, { id: 1, role: 'outcome', bullets: ['Use {{1}}.'] }] };
+const wire = { sections: [{ id: 0, role: 'mechanics', bullets: ['Use [LINK_0_FORCE_BARRAGE].'] }, { id: 1, role: 'outcome', bullets: ['Use [LINK_1_SHIELD].'] }] };
+const swapped = { sections: [{ id: 0, role: 'mechanics', bullets: ['Both {{0}} {{1}}.'] }, { id: 1, role: 'outcome', bullets: ['Failure.'] }] };
 const config = { url: 'https://example.invalid/v1/chat/completions', model: 'synthetic', key: 'synthetic-secret', summaryPrompt: 'Use short bullets.' };
 const response = (content, finish_reason = 'stop') => Response.json({ choices: [{ message: { content }, finish_reason }] });
 
@@ -107,7 +107,7 @@ test('provider sends only safe sections and context with effective prompt, valid
   });
   assert.deepEqual(await requestSummary(content, config), value);
   for (const token of ['[LINK_1_SHIELD]', '[LINK_0_SHIELD]', '{{0}}', '[LINK_0_FORCE_BARRAGE', 'LINK_0_FORCE_BARRAGE', '[LINK_9_INVENTED]', '[LINK_0_FORCE_BARRAGE](url)', '@UUID[LINK_0_FORCE_BARRAGE]', '[LINK_0_FORCE_BARRAGE] [LINK_0_FORCE_BARRAGE]', '']) {
-    result = { sections: [{ id: 0, bullets: [`Use ${token}.`] }, wire.sections[1]] };
+    result = { sections: [{ id: 0, role: 'mechanics', bullets: [`Use ${token}.`] }, wire.sections[1]] };
     await assert.rejects(requestSummary(content, config), error => error.category === 'placeholders');
   }
   assert.equal(fetch.mock.callCount(), 11);
@@ -122,9 +122,9 @@ test('semantic transport reverses only within a section and keeps source IDs pri
     const data = JSON.parse(messages[1].content);
     assert.deepEqual(data.context.map(c => c.id), ['[LINK_0_FORCE_BARRAGE]', '[LINK_1_SHIELD]', '[CONDITION_2_SLOWED_1]']);
     assert.doesNotMatch(JSON.stringify(data), /\{\{|abcdefghijklmnop|Compendium/);
-    return response(JSON.stringify({ sections: [{ id: 0, bullets: ['Blocked by [LINK_1_SHIELD] like [LINK_0_FORCE_BARRAGE]. [CONDITION_2_SLOWED_1].'] }] }));
+    return response(JSON.stringify({ sections: [{ id: 0, role: 'mechanics', bullets: ['Blocked by [LINK_1_SHIELD] like [LINK_0_FORCE_BARRAGE]. [CONDITION_2_SLOWED_1].'] }] }));
   });
-  assert.deepEqual(await requestSummary(raw, config), { sections: [{ id: 0, bullets: ['Blocked by {{1}} like {{0}}. {{2}}.'] }] });
+  assert.deepEqual(await requestSummary(raw, config), { sections: [{ id: 0, role: 'mechanics', bullets: ['Blocked by {{1}} like {{0}}. {{2}}.'] }] });
 });
 
 test('29 missing semantic tokens report counts only and permit one corrected result', async t => {
@@ -135,10 +135,11 @@ test('29 missing semantic tokens report counts only and permit one corrected res
     const { messages, reasoning_effort } = JSON.parse(options.body);
     assert.equal(reasoning_effort, 'high');
     const data = JSON.parse(messages[1].content);
-    if (++calls === 1) return response(JSON.stringify({ sections: [{ id: 0, bullets: ['Private model prose.'] }] }));
+    if (++calls === 1) return response(JSON.stringify({ sections: [{ id: 0, role: 'mechanics', bullets: ['Private model prose.'] }] }));
     assert(messages[0].content.endsWith(JSON.stringify([{ id: 0, tokens: data.context.map(c => c.id) }])));
+    assert.match(messages[0].content, /Keep original and flavor bullets empty.*preserving document link order/);
     assert(!messages[0].content.includes('Private model prose.'));
-    return response(JSON.stringify({ sections: [{ id: 0, bullets: [data.sections[0].text] }] }));
+    return response(JSON.stringify({ sections: [{ id: 0, role: 'mechanics', bullets: [data.sections[0].text] }] }));
   });
   const settings = { ...config, reasoningEffort: 'high' };
   await assert.rejects(requestSummary({ sections, context }, settings), error => {
@@ -147,7 +148,7 @@ test('29 missing semantic tokens report counts only and permit one corrected res
     return error.category === 'placeholders';
   });
   assert.equal(calls, 1, 'provider never retries on its own');
-  assert.deepEqual(await requestSummary({ sections, context }, settings, undefined, 2, true), { sections: [{ id: 0, bullets: [sections[0].text] }] });
+  assert.deepEqual(await requestSummary({ sections, context }, settings, undefined, 2, true), { sections: [{ id: 0, role: 'mechanics', bullets: [sections[0].text] }] });
 });
 
 test('provider rejects malformed, ungrounded, redirected, oversized and failed responses without leaking details', async t => {

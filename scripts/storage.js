@@ -27,7 +27,10 @@ const strictOwnership = value => shape(value, Object.keys(OWNERSHIP)) && Object.
 function record(hash, summary, sections, legacy = false) {
   if (!(legacy ? isLegacyHash(hash) : isHash(hash))) throw new Error('Invalid description hash.');
   validateSummary(summary, sections);
-  const clean = summary.original ? { original: true } : { sections: summary.sections.map(({ id, bullets }) => ({ id, bullets: [...bullets] })) };
+  const clean = summary.original ? { original: true } : {
+    sections: summary.sections.map(({ id, role, bullets }) =>
+      role === undefined ? { id, bullets: [...bullets] } : { id, role, bullets: [...bullets] }),
+  };
   if (encoder.encode(JSON.stringify(clean)).length > MAX_ENTRY_BYTES) throw new Error('Spell summary is too large.');
   return { hash, summary: clean };
 }

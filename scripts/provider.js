@@ -32,7 +32,7 @@ const details = {
   emptyMessage: 'Provider returned an empty completion message. Check model output settings.',
   sectionsShape: 'Model output must contain a sections array or request original rules.',
   sectionCount: 'Wrong model section count. Keep one section per source section.',
-  sectionShape: 'Invalid model section fields. Each section needs only an ID and bullets.',
+  sectionShape: 'Invalid model section fields. Each section needs an ID, role and bullets.',
   sectionId: 'Invalid model section ID. Keep the original section IDs and order.',
   sourceMismatch: 'Model output could not be matched to the original spell sections.',
   bulletList: 'Invalid model bullet list. Check the list format and bullet count.',
@@ -201,7 +201,7 @@ function decodeSummary(value, map, sections) {
       return bullet.replace(/\[[^\[\]]*\]/g, token => map.get(token));
     });
   }
-  return validateSummary(value, sections);
+  return validateSummary(value, sections, true);
 }
 
 export async function requestSummary(content, config, signal, attempt = 1, correctPlaceholders = false) {
@@ -216,7 +216,7 @@ export async function requestSummary(content, config, signal, attempt = 1, corre
     const { url, model, key, summaryPrompt, reasoningEffort } = validated;
     if (!Array.isArray(content?.sections) || !content.sections.length) throw new ProviderError('structure', undefined, 0, undefined, 'input');
     const { sections, context, map } = transport(content);
-    const correction = correctPlaceholders ? '\n\nCorrect placeholder mistakes. Return every expected token exactly once in its source section (none where empty): ' + JSON.stringify(content.sections.map(({ id, text }) => ({ id, tokens: [...text.matchAll(/\{\{(\d+)\}\}/g)].map(match => context[Number(match[1])].id) }))) : '';
+    const correction = correctPlaceholders ? '\n\nCorrect placeholder mistakes. Keep original and flavor bullets empty. For other roles return each listed token exactly once in its source section, preserving document link order: ' + JSON.stringify(content.sections.map(({ id, text }) => ({ id, tokens: [...text.matchAll(/\{\{(\d+)\}\}/g)].map(match => context[Number(match[1])].id) }))) : '';
     const options = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
