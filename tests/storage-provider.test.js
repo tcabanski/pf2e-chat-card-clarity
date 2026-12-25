@@ -14,6 +14,30 @@ const swapped = { sections: [{ id: 0, role: 'mechanics', bullets: ['Both {{0}} {
 const config = { url: 'https://example.invalid/v1/chat/completions', model: 'synthetic', key: 'synthetic-secret', summaryPrompt: 'Use short bullets.' };
 const response = (content, finish_reason = 'stop') => Response.json({ choices: [{ message: { content }, finish_reason }] });
 
+test('outbound system prompt keeps mechanical rules when custom style replaces the default', async t => {
+  const prompts = [];
+  t.mock.method(globalThis, 'fetch', async (_, options) => {
+    const [system] = JSON.parse(options.body).messages;
+    assert.equal(system.role, 'system');
+    prompts.push(system.content);
+    return response(JSON.stringify(wire));
+  });
+  await requestSummary(content, { ...config, summaryPrompt: undefined });
+  await requestSummary(content, config);
+
+  const [style, shared] = prompts[0].split('\n\n');
+  assert.ok(style.includes('each independent rule its own bullet'));
+  assert.ok(style.includes('qualifications with their parent'));
+  assert.ok(style.includes('about 20 words per bullet when practical'));
+  assert.equal(prompts[1], config.summaryPrompt + '\n\n' + shared);
+  for (const phrase of [
+    'actor, actual target, beneficiary and decision maker', 'visible effects, sensory details and appearance choices',
+    'timing', 'thresholds', 'negations', 'exceptions', 'heightening replaces or adds',
+    'resets, disruption, suppression and conditional inaction', 'Reserve Ends: for what actually ends',
+    'conditions by name', 'never by list index or by repeating placeholders', 'exactly once in its own source section',
+  ]) assert.ok(shared.includes(phrase), phrase);
+});
+
 test('provider usage is reported only for valid token counts, including unsuccessful model replies', async t => {
   let usage, finish = 'stop';
   const calls = [];

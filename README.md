@@ -1,8 +1,16 @@
-# PF2e Chat Card Clarity — v0.9.4
+# PF2e Chat Card Clarity — v0.9.5
 
 Spell chat cards can show a short combat reference without modifying the chat message or removing PF2e rolls, links, and controls. For **Foundry VTT v14** and **PF2e 8.x** (integration based on 8.7.2). Summaries live in one private compendium per world. An AI provider is optional: reading, importing, exporting, and inventory scans do not call one.
 
-## What changes in v0.9.4
+## What changes in v0.9.5
+
+The default prompt asks for one independent rule per bullet, with qualifications kept with their parent rule. Around 20 words is a guide. Accuracy comes first.
+
+Both default and custom prompts ask the provider to distinguish who acts, who is targeted, who benefits and who decides. They also preserve choices that affect play, timing, thresholds, exceptions, negations and what heightening replaces. Conditions are referenced by name. The `Ends:` label is reserved for actual endings.
+
+**Upgrading from v0.9.4** keeps saved summaries, hashes, settings and checkpoints. Nothing regenerates automatically. Saved overrides retain their style. To adopt the new default style, reset the prompt in **Configure AI Provider** and save. Reprocessing existing summaries is optional and may incur provider charges.
+
+## What changed in v0.9.4
 
 Authored tables keep their original rows, links and rolls, even when a provider describes the table as a single outcome. Wide tables scroll within the card. **Show original** returns the same controls to their original positions.
 
@@ -42,7 +50,7 @@ Only an explicitly classified, untitled introductory paragraph without controls 
 
 1. **While still on v0.7**, finish or cancel outstanding jobs. Wait for any in-flight requests to settle. Turn off automatic requests.
 2. Open **Spell Cache → Cache tools → Export JSON**. Export from the location holding your summaries. For browser-local data, use the original browser profile and Foundry origin. For shared data, use the existing authorized v0.7 setup to export. If you used both, keep both files and review which export should win for matching hashes before importing. Treat the files as private.
-3. Install v0.9.4, then enable it in the destination PF2e world. Once published, use the [v0.9.4 manifest](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.9.4/module.json) in **Setup → Add-on Modules → Install Module**. A fresh installation can skip the export and import steps.
+3. Install v0.9.5, then enable it in the destination PF2e world. Once published, use the [v0.9.5 manifest](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.9.5/module.json) in **Setup → Add-on Modules → Install Module**. A fresh installation can skip the export and import steps.
 4. On a GM browser, enable **Manage summaries in this GM session** in **Configure Settings → PF2e Chat Card Clarity**. Open **Spell Library → Import JSON**. Choose the v4 export, review added/replaced/unchanged counts, then confirm. Check the result and a known card. If a write could not be verified, review the library and re-import the same file; already-applied entries will be counted as unchanged.
 5. A v0.7 v4 export can mix portable `s4:` entries with legacy-only `s3:` entries. Import validates the whole file, counts valid legacy entries as skipped, and stores only the `s4:` entries. Invalid records or older file formats are rejected. Keep the original export; v0.9 does not convert old hashes.
 6. No old database, replica, credentials, or unfinished jobs are migrated or deleted. Installing this module does **not** stop or change the separately hosted v0.7 service. If you want AI, review the browser provider and limits; enter a key for the intended endpoint if needed. The new **Request AI results for new spells** setting starts **off**, even if an older version had automatic requests enabled.
@@ -79,7 +87,7 @@ Node.js 22+, Python 3.10+, and an installed Chromium for the browser checks (`CH
 ```sh
 npm test
 node tests/browser-check.mjs
-python3 tools/build.py --version 0.9.4
+python3 tools/build.py --version 0.9.5
 bash -n tools/release.sh
 git diff --check
 ```
