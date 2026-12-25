@@ -16,7 +16,7 @@ import { worldFixture } from './world-fixture.js';
 const card = document.querySelector('#card'), result = document.querySelector('#result');
 worldFixture(globalThis.game = { world: { id: 'fixtures' }, user: { id: 'reader', isGM: true }, packs: new Map() });
 const cache = new SpellCache(() => true);
-let current;
+let current, keyboardFixture;
 const check = (condition, message) => { if (!condition) throw new Error(current + ' — ' + message); };
 try {
   for (const [name, html, rows, checks] of spells) {
@@ -29,12 +29,17 @@ try {
     await cache.put(content.hash, content.sections, summary);
     const saved = await cache.get(content.hash, content.sections);
     card.innerHTML = html
-      .replace(/@UUID\[([^\]]+)\]\{([^}]+)\}/g, '<a data-uuid="$1">$2</a>')
+      .replace(/@UUID\[([^\]]+)\]\{([^}]+)\}/g, '<a class="content-link" draggable="true" data-uuid="$1">$2</a>')
       .replace(/@Check\[(\w+)\]\{([^}]+)\}/g, '<a data-pf2-check="$1">$2</a>')
       .replace(/@Damage\[.+?\]\{([^}]+)\}/g, '<a class="inline-damage">$1</a>')
       .replace(/@Template\[.+?\]\{([^}]+)\}/g, '<a data-effect-area>$1</a>')
       .replace(/\[\[.+?\]\]\{([^}]+)\}/g, '<a class="inline-roll">$1</a>');
     const nodes = [...card.querySelectorAll('a')], original = [...card.childNodes];
+    const originalHTML = card.innerHTML;
+    let direct = 0, bubbled = 0;
+    nodes[0]?.addEventListener('click', () => direct++);
+    const delegate = event => { if (event.target.closest('a') === nodes[0]) bubbled++; };
+    card.addEventListener('click', delegate);
     const status = showSummary(card, content, saved);
     check(status === (rows.some(([role]) => role === 'original') ? 'partial-original' : 'displayed'), status);
     const view = card.querySelector('.psh-summary');
@@ -46,6 +51,15 @@ try {
     }
     check(nodes.every(n => view.contains(n)), 'live controls');
     const disclosures = [...view.querySelectorAll('details')];
+    if (name === 'Dinosaur Form (synthetic)') {
+      check(disclosures[0].querySelector('summary a') === nodes[0] && disclosures[0].querySelector('li a') === nodes[1] &&
+        disclosures[1].querySelector('summary a') === nodes[2], 'group leaders and nested stats keep their original controls');
+    }
+    if (name === 'Painted Lots') {
+      const headers = [...view.querySelectorAll('th[scope="row"]')];
+      check(headers.every((th, i) => th.querySelector('a') === nodes[i] && th.textContent.startsWith(`${i + 1}. `)) &&
+        headers[0].nextElementSibling.textContent === 'Raise 1 shield', 'ordered outcome headings and attached group body');
+    }
     if (disclosures.length > 1) {
       const [first, second] = disclosures;
       check(disclosures.every(d => !d.open), 'choices initially collapsed');
@@ -54,25 +68,85 @@ try {
       check(first.open && document.activeElement === first.firstElementChild, 'choice opens and keeps focus');
       second.firstElementChild.click();
       check(second.open && !first.open, 'second choice closes first');
+      const link = first.firstElementChild.querySelector('a');
+      if (link) {
+        check(link === nodes[0] && link.getBoundingClientRect().height > 0, 'live link visible while collapsed');
+        link.focus();
+        check(document.activeElement === link && link.tabIndex === 0, 'link independently focusable');
+        link.click();
+        check(!first.open && second.open && direct === 1 && bubbled === 1, 'link click bubbles without changing disclosures');
+        link.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        check(!first.open && second.open && direct === 2 && bubbled === 2, 'keyboard link activation stays independent');
+        check(!first.querySelector('li:empty') && first.querySelectorAll('summary').length === 1, 'no empty bullets or duplicate disclosures');
+      }
+      const href = second.querySelector('summary a[href]');
+      if (href) {
+        first.firstElementChild.click();
+        const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+        href.dispatchEvent(click);
+        check(first.open && !second.open && !click.defaultPrevented, 'native anchor default and sibling state preserved');
+      }
       const expand = view.querySelector('.psh-summary-expand');
       expand.click();
       check(disclosures.every(d => d.open), 'expand all');
       expand.click();
       check(disclosures.every(d => !d.open), 'collapse all');
     }
-    for (const width of [320, 390, 960]) {
-      card.style.width = width + 'px';
-      check(card.scrollWidth <= card.clientWidth, 'overflow at ' + width);
+    for (const scheme of ['light', 'dark']) {
+      card.style.colorScheme = scheme;
+      card.style.color = 'CanvasText';
+      card.style.backgroundColor = 'Canvas';
+      for (const width of [320, 390, 960]) {
+        card.style.width = width + 'px';
+        for (const open of [true, false]) {
+          disclosures.forEach(d => { d.open = open; });
+          check(card.scrollWidth <= card.clientWidth, `${scheme} overflow at ${width}, open=${open}`);
+        }
+      }
     }
     const toggle = card.querySelector('button.psh-summary-toggle');
     toggle.focus();
     toggle.click();
     check(document.activeElement === toggle && original.every(n => card.contains(n)), 'original and focus');
+    check([...card.childNodes].filter(n => n !== toggle).every((n, i) => n === original[i]), 'same original roots');
+    check([...card.querySelectorAll('a')].every((n, i) => n === nodes[i]), 'same original controls');
     toggle.click();
     check(nodes.every(n => view.contains(n)), 'restored controls');
     clearSummary(card);
-    check(original.every((n, i) => card.childNodes[i] === n), 'cleanup');
+    check(card.innerHTML === originalHTML && original.every((n, i) => card.childNodes[i] === n), 'identical cleanup');
+    card.removeEventListener('click', delegate);
+    if (name === 'Dinosaur Form (synthetic)') keyboardFixture = () => {
+      card.innerHTML = originalHTML;
+      card.style.width = '320px';
+      showSummary(card, content, saved);
+      const first = card.querySelector('details');
+      first.querySelector('a').addEventListener('click', () => { first.dataset.activated = 'yes'; });
+      first.querySelector('summary').focus();
+    };
+    if (name === 'Glass Routes') {
+      const unsafe = structuredClone(saved);
+      unsafe.sections[0].bullets = ['Compare {{1}} to {{0}}'];
+      check(showSummary(card, content, unsafe) === 'partial-original', 'reordered links still restore source');
+      check([...card.querySelectorAll('.psh-summary > p a')].every((n, i) => n === nodes[i]) &&
+        card.querySelector('.psh-summary > p').textContent.includes('Via North Gate / East Gate: Move once.'), 'comparison retains original order and mechanics');
+      clearSummary(card);
+      unsafe.sections[0].bullets = ['Compare {{0}} with {{1}}'];
+      check(showSummary(card, content, unsafe) === 'partial-original', 'ambiguous heading removal restores source');
+      clearSummary(card);
+      unsafe.sections[0].bullets = ['{{0}} {{1}}'];
+      check(showSummary(card, content, unsafe) === 'partial-original' && card.querySelector('.psh-summary > p').textContent.includes('Move once.'),
+        'title-only reply cannot drop inline mechanics');
+      clearSummary(card);
+      unsafe.sections[0].bullets = ['Compare {{0}} with {{1}}'];
+      const legacy = { sections: saved.sections.map(({ id, bullets }) => ({ id, bullets })) };
+      check(showSummary(card, content, legacy) === 'partial-original' && !card.querySelector('summary'), 'legacy does not promote heading links');
+      clearSummary(card);
+      unsafe.sections[0].role = 'mechanics';
+      check(showSummary(card, content, unsafe) === 'displayed' && card.querySelector('li a') === nodes[0], 'non-choice links stay in bullets');
+      clearSummary(card);
+    }
   }
+  keyboardFixture();
   result.textContent = 'PASS';
 } catch (error) {
   result.textContent = current + ': ' + error.stack;

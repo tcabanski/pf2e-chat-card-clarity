@@ -51,6 +51,33 @@ try {
       await delay(50);
     }
     assert.equal(result, 'PASS', `${fixture}: ${result}`);
+    if (fixture === 'corpus.browser.html') {
+      const evaluate = async expression => (await command('Runtime.evaluate', { expression, returnByValue: true }, sessionId)).result.value;
+      const key = async (key, windowsVirtualKeyCode, text) => {
+        await command('Input.dispatchKeyEvent', { type: 'keyDown', key, windowsVirtualKeyCode, text }, sessionId);
+        await command('Input.dispatchKeyEvent', { type: 'keyUp', key, windowsVirtualKeyCode }, sessionId);
+      };
+      for (const width of [320, 390]) {
+        await command('Emulation.setDeviceMetricsOverride', { width, height: 700, deviceScaleFactor: 1, mobile: false }, sessionId);
+        assert.equal(await evaluate(`(() => {
+          const card = document.querySelector('#card');
+          card.style.width = '100%';
+          return innerWidth === ${width} && card.scrollWidth <= card.clientWidth &&
+            parseFloat(getComputedStyle(card.querySelector('summary')).minHeight) >= 44;
+        })()`), true, `narrow linked choices at ${width}px`);
+      }
+      assert.equal(await evaluate('document.activeElement.tagName'), 'SUMMARY');
+      await key(' ', 32, ' ');
+      assert.equal(await evaluate('document.querySelector("details").open'), true);
+      await key('Enter', 13, '\r');
+      assert.equal(await evaluate('document.querySelector("details").open'), false);
+      await key('Tab', 9);
+      assert.equal(await evaluate('document.activeElement.matches("summary a")'), true);
+      assert.equal(await evaluate('getComputedStyle(document.activeElement).outlineWidth'), '2px');
+      await key('Enter', 13, '\r');
+      assert.equal(await evaluate('document.querySelector("details").dataset.activated'), 'yes');
+      assert.equal(await evaluate('document.querySelector("details").open'), false);
+    }
     await command('Target.closeTarget', { targetId });
     console.log(`${fixture}: PASS`);
   }

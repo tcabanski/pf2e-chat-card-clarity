@@ -245,6 +245,16 @@ button.psh-setting:focus-visible {
   min-height: 24px;
   cursor: pointer;
 }
+.psh-summary :is(summary, th[scope="row"]) > a[data-uuid] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.psh-summary :is(summary, th[scope="row"]) > a[data-uuid]:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}
 .psh-summary details > summary::marker { content: normal; }
 .psh-summary details[open] > summary { font-weight: bold; }
 .psh-summary > button {

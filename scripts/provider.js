@@ -1,4 +1,4 @@
-import { effectiveSummaryPrompt, validateSummary, SummaryPlaceholderError, SummaryStructureError, sectionContext, safeHeading, safeKind, safeRole } from './summary.js';
+import { effectiveSummaryPrompt, validateSummary, SummaryPlaceholderError, SummaryStructureError, sectionContext, safeHeading, safeKind, safeRole, linkedTitle } from './summary.js';
 
 const MAX_RESPONSE_BYTES = 128 * 1024;
 export const REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -289,14 +289,15 @@ export function transport(content) {
       || (group !== undefined && (!Number.isInteger(group) || group < 0))) {
       throw new ProviderError('structure', undefined, 0, undefined, 'inputSection', { ...sectionContext(section, null, i), expected: i, actual: id });
     }
-    const encoded = text.replace(/\{\{(\d+)\}\}/g, (_, index) => {
+    const encode = value => value.replace(/\{\{(\d+)\}\}/g, (_, index) => {
       const slot = Number(index);
       if (!context[slot]) throw new ProviderError('structure', undefined, 0, undefined, 'inputControl', {
         ...sectionContext(section, null, i), issue: 'missing', placeholder: slot,
       });
       return context[slot].id;
     });
-    return { id, kind, title, text: encoded, ...(group === undefined ? {} : { group }),
+    const linked = linkedTitle(section);
+    return { id, kind, title: linked ? encode(linked) : title, text: encode(text), ...(group === undefined ? {} : { group }),
       ...(Number.isSafeInteger(ordinal) ? { ordinal } : {}) };
   });
   return { sections, context, map };

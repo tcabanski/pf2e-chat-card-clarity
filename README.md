@@ -1,8 +1,14 @@
-# PF2e Chat Card Clarity — v0.9.2
+# PF2e Chat Card Clarity — v0.9.3
 
 Spell chat cards can show a short combat reference without modifying the chat message or removing PF2e rolls, links, and controls. For **Foundry VTT v14** and **PF2e 8.x** (integration based on 8.7.2). Summaries live in one private compendium per world. An AI provider is optional: reading, importing, exporting, and inventory scans do not call one.
 
-## What changes in v0.9.2
+## What changes in v0.9.3
+
+Choices and outcomes can use authored document links in their headings. The original Foundry links stay clickable and keyboard accessible even when choices are collapsed. **Show original** restores the original card and controls.
+
+**Upgrading from v0.9.2:** Pause or finish jobs and let in-flight requests settle before updating. Existing settings, saved summaries, description hashes, and checkpoints are kept. Nothing is regenerated or resumed automatically. Retry previously rejected summaries explicitly; provider charges may apply.
+
+## What changed in v0.9.2
 
 Titled options render as disclosures whether the source uses paragraphs or lists. Ordered options and random results keep their numbers; the rules for choosing or rolling stay visible outside the options. **Show original** still restores the original text and native PF2e controls.
 
@@ -28,7 +34,7 @@ Only an explicitly classified, untitled introductory paragraph without controls 
 
 1. **While still on v0.7**, finish or cancel outstanding jobs. Wait for any in-flight requests to settle. Turn off automatic requests.
 2. Open **Spell Cache → Cache tools → Export JSON**. Export from the location holding your summaries. For browser-local data, use the original browser profile and Foundry origin. For shared data, use the existing authorized v0.7 setup to export. If you used both, keep both files and review which export should win for matching hashes before importing. Treat the files as private.
-3. Install v0.9.2, then enable it in the destination PF2e world. Once published, use the [v0.9.2 manifest](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.9.2/module.json) in **Setup → Add-on Modules → Install Module**. A fresh installation can skip the export and import steps.
+3. Install v0.9.3, then enable it in the destination PF2e world. Once published, use the [v0.9.3 manifest](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.9.3/module.json) in **Setup → Add-on Modules → Install Module**. A fresh installation can skip the export and import steps.
 4. On a GM browser, enable **Manage summaries in this GM session** in **Configure Settings → PF2e Chat Card Clarity**. Open **Spell Library → Import JSON**. Choose the v4 export, review added/replaced/unchanged counts, then confirm. Check the result and a known card. If a write could not be verified, review the library and re-import the same file; already-applied entries will be counted as unchanged.
 5. A v0.7 v4 export can mix portable `s4:` entries with legacy-only `s3:` entries. Import validates the whole file, counts valid legacy entries as skipped, and stores only the `s4:` entries. Invalid records or older file formats are rejected. Keep the original export; v0.9 does not convert old hashes.
 6. No old database, replica, credentials, or unfinished jobs are migrated or deleted. Installing this module does **not** stop or change the separately hosted v0.7 service. If you want AI, review the browser provider and limits; enter a key for the intended endpoint if needed. The new **Request AI results for new spells** setting starts **off**, even if an older version had automatic requests enabled.
@@ -65,12 +71,12 @@ Node.js 22+, Python 3.10+, and an installed Chromium for the browser checks (`CH
 ```sh
 npm test
 node tests/browser-check.mjs
-python3 tools/build.py --version 0.9.2
+python3 tools/build.py --version 0.9.3
 bash -n tools/release.sh
 git diff --check
 ```
 
-The offline corpus uses named synthetic examples, including paragraph choices and ordered d6 results. Node checks provider decoding, rejected decisions and v4 transfers between simulated worlds. The browser suite also checks the rendered rules, live control identity, toggle focus and layout at 320, 390 and 960 pixels.
+The offline corpus uses named synthetic examples, including paragraph choices, ordered d6 results, and linked-heading regressions for Dinosaur Form, Element Embodied, and Summon Warden of the Wild, with browser checks that live controls retain their identity. Node checks provider decoding, rejected decisions and v4 transfers between simulated worlds. The browser suite also checks the rendered rules, live control identity, toggle focus and layout at 320, 390 and 960 pixels.
 
 For optional manual review, leave automatic requests off and open previously saved cards in chat history. Compare the summary and original, especially negations, traits, linked exceptions and degree effects. Tab to disclosures and the original toggle, use Space or Enter, and verify controls remain in place after switching back. This needs no provider call.
 

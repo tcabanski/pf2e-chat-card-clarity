@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { summarySource } from '../scripts/summary.js';
-import { requestSummary, safeReason } from '../scripts/provider.js';
+import { summarySource, linkedTitle, validateSummary } from '../scripts/summary.js';
+import { requestSummary, safeReason, transport } from '../scripts/provider.js';
 import { SpellCache, parseLibrary } from '../scripts/storage.js';
 import { worldFixture } from './world-fixture.js';
 import { spells, reply } from './spell-corpus.js';
@@ -15,9 +15,14 @@ function source(html) {
     const parent = stack.at(-1);
     if (part.startsWith('</')) assert.equal(stack.pop().name, part.slice(2, -1));
     else if (part.startsWith('<')) {
-      const name = part.slice(1, -1);
-      assert.ok(['li', 'ul', 'ol', 'p', 'strong', 'b', 'h2'].includes(name));
-      const node = { name, nodeType: 1, childNodes: [], matches: selector => selector.split(', ').includes(name),
+      const [name, ...attrs] = part.slice(1, -1).split(' ');
+      assert.ok(['li', 'ul', 'ol', 'p', 'strong', 'b', 'h2', 'a', 'em', 'i', 'button'].includes(name));
+      const attributes = new Map(attrs.map(attr => attr.split('=').map(value => value.replaceAll('"', ''))));
+      const node = { name, localName: name, nodeType: 1, childNodes: [], matches: selector => selector.split(', ').some(rule =>
+        rule === name || rule === 'a[data-uuid]' && name === 'a' && attributes.has('data-uuid') || rule.startsWith('.') && attributes.get('class') === rule.slice(1) || rule === '[data-uuid]' && attributes.has('data-uuid')),
+        classList: { contains: value => attributes.get('class') === value }, getAttribute: key => attributes.get(key) ?? null,
+        hasAttribute: key => attributes.has(key),
+        get textContent() { return this.childNodes.map(n => n.data ?? n.textContent).join(''); },
         get children() { return this.childNodes.filter(n => n.nodeType === 1); } };
       parent.childNodes.push(node);
       stack.push(node);
@@ -54,7 +59,7 @@ for (const [name, html, rows, checks] of spells) test(name, async t => {
     const { title, text } = content.sections[id];
     if (role === 'original') return text;
     if (role === 'flavor') { assert.deepEqual(bullets, []); return ''; }
-    return [title && title.replace(/:$/, '') + ':', ...bullets].filter(Boolean).join(' ');
+    return [linkedTitle(content.sections[id]) ?? (title && title.replace(/:$/, '') + ':'), ...bullets].filter(Boolean).join(' ');
   }).join(' ').replace(/\{\{(\d+)\}\}/g, (_, i) => content.context[i].label);
   if (name === 'The Unseeing Blade Master') {
     assert.deepEqual(content.sections.map(s => s.title), ['', '', 'Critical Success', 'Success', 'Failure', 'Critical Failure']);
@@ -62,6 +67,42 @@ for (const [name, html, rows, checks] of spells) test(name, async t => {
     assert.ok(!rules.includes(content.sections[0].text));
   }
   for (const [, expected] of checks) assert.ok(rules.includes(expected.replace(/^\d+\. /, '')), expected);
+});
+
+test('linked headings do not affect s4 partitions, joins or wire shape', () => {
+  const content = source(spells.find(([name]) => name.startsWith('Dinosaur Form'))[1]);
+  assert.deepEqual(content.sections.map(({ id, kind, title, text, group }) => [id, kind, title, text, group]), [
+    [0, 'common', '', 'Pick one mock form.', undefined], [1, 'common', '', '{{0}}', 1],
+    [2, 'common', '', 'Speed 35 feet.', 1], [3, 'common', '', 'Jab {{1}};', 1],
+    [4, 'common', 'Arrive', 'Arrive brace.', 1], [5, 'common', '', '{{2}}', 5],
+    [6, 'common', '', 'Glide 20 feet.', 5],
+  ]);
+  const wire = transport(content);
+  assert.deepEqual(wire.sections.map(s => s.title), ['', '[LINK_0_QUARTZ_RUNNER]', '', '', 'Arrive', '[LINK_2_MOSS_GLIDER]', '']);
+  assert.doesNotMatch(JSON.stringify(wire.sections), /Compendium|\{\{/);
+  const joined = source('<h2>Travel</h2><p><strong>@UUID[Item.A]{Gate}</strong> Open once.</p>');
+  assert.deepEqual(joined.sections, [{ id: 0, kind: 'common', title: 'Travel', text: 'Travel {{0}} Open once.' }]);
+  assert.equal(linkedTitle(joined.sections[0]), undefined);
+});
+
+test('only authored document headings qualify and placeholders remain section-local', () => {
+  for (const html of [
+    '<p>@UUID[Item.A]{Gate} opens once.</p>', '<p><strong>@Check[will]{Will}</strong> Roll once.</p>',
+    '<p><strong><button>Gate</button></strong> Open once.</p>', '<p><strong><a>Gate</a></strong> Open once.</p>',
+    '<p><strong><a class="inline-roll" data-uuid="Item.A">Gate</a></strong> Roll once.</p>',
+    '<p><strong>@UUID[Item.A]{Gate} @Damage[1d4]</strong> Open once.</p>',
+    '<p><strong>@UUID[Item.A]</strong>{Gate} opens once.</p>',
+  ]) {
+    const content = source(html);
+    for (const role of ['choice', 'outcome']) assert.throws(() => validateSummary({ sections: [{ id: 0, role, bullets: [content.text] }] }, content.sections),
+      { detail: 'titleRequired' });
+  }
+  const { sections } = source('<ul><li><b>@UUID[Item.A]{Gate}</b><ul><li><b>@UUID[Item.B]{Lock}</b></li></ul></li></ul>');
+  const value = (role, a, b) => ({ sections: [{ id: 0, role: 'choice', bullets: [a] }, { id: 1, role, bullets: [b] }] });
+  assert.throws(() => validateSummary(value('choice', '{{0}}', '{{1}}'), sections), { detail: 'titleRequired' });
+  for (const [a, b] of [['Open', '{{1}}'], ['{{0}} {{0}}', '{{1}}'], ['{{1}}', '{{0}}']]) {
+    assert.throws(() => validateSummary(value('mechanics', a, b), sections), { name: 'TypeError', message: 'Invalid placeholder identity or count.' });
+  }
 });
 
 test('malformed decisions fail safely with the final observed status', async t => {
