@@ -18,6 +18,15 @@ test('missing, empty or nonspell source needs no DOM or enrichment', async () =>
   }
 });
 
+test('ritual metadata excludes spell content; a null field preserves the v4 hash', async t => {
+  const ordinary = item('Synthetic effect.');
+  assert.equal(await spellContent({ ...ordinary, isRitual: true }), null);
+  assert.equal(await spellContent({ ...ordinary, isRitual: false, system: { ...ordinary.system, ritual: {} } }), null);
+  mockDOM(t);
+  ordinary.system.ritual = null;
+  assert.equal((await spellContent(ordinary)).hash, expected('Synthetic effect.'));
+});
+
 test('s4 hashes exact raw UTF8 only', async t => {
   mockDOM(t);
   const digest = t.mock.method(crypto.subtle, 'digest');

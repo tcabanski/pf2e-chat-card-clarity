@@ -1,6 +1,6 @@
-import { ID, CONCURRENCY, concurrency, cache, localConfig, isDesignatedGM, beginLocalBatch, endLocalBatch, failureDiagnosticsEnabled } from './runtime.js';
+import { ID, CONCURRENCY, concurrency, cache, localConfig, isDesignatedGM, beginLocalBatch, endLocalBatch, failureDiagnosticsEnabled, libraryMaintenanceActive } from './runtime.js';
 import { LibraryError, summaryVersion } from './storage.js';
-import { spellContent } from './content.js';
+import { isRitual, rawDescriptionHash, spellContent } from './content.js';
 import { requestSummary, validateProviderConfig, ProviderError, failureReceipt, failureReason, sanitizeFailure, legacyFailureReason } from './provider.js';
 import { validateSummary } from './summary.js';
 
@@ -85,10 +85,12 @@ function pack() {
 async function readSource(item, id, context, expected) {
   verify(context);
   if (!item || (item.id ?? item._id) !== id || item.pack && item.pack !== PACK) return null;
+  if (isRitual(item)) return { ritual: true };
   let content;
   try { content = await spellContent(item); }
   catch { /* Unsupported spell markup: do not submit it. */ }
   verify(context);
+  if (isRitual(item)) return { ritual: true };
   if (!content || !hashPattern.test(content.hash) || expected && content.hash !== expected) return null;
   return { item, content };
 }
@@ -105,6 +107,39 @@ async function batchDocuments(compendium, ids) {
   } catch { throw new LibraryError('Could not read PF2e spells. Check the compendium and scan again.'); }
 }
 
+async function packIndex(compendium) {
+  try { return Array.from((await compendium.getIndex()).values()); }
+  catch { throw new LibraryError('Could not read the PF2e spells index. Check the compendium and try again.'); }
+}
+
+export async function matchingRitualHashes(hashes, current) {
+  // Legacy hashes cannot match the current raw-description hash.
+  const wanted = new Set([...hashes].filter(hash => hashPattern.test(hash)));
+  const matches = new Set();
+  if (!wanted.size) return matches;
+  const check = () => { if (!current()) throw new ProviderError('changed'); };
+  check();
+  const compendium = pack(), entries = await packIndex(compendium);
+  check();
+  // The default index doesn't guarantee ritual metadata or the raw description.
+  for (let offset = 0; offset < entries.length && wanted.size; offset += BATCH) {
+    const ids = entries.slice(offset, offset + BATCH).map(entry => entry._id ?? entry.id);
+    const docs = await batchDocuments(compendium, ids);
+    check();
+    for (const id of ids) {
+      const item = docs.get(id);
+      if (!item || item.pack && item.pack !== PACK) throw new LibraryError('Could not verify PF2e rituals. Check the compendium and try importing again.');
+      if (item.type !== 'spell' || !isRitual(item)) continue;
+      const raw = item.system?.description?.value;
+      if (typeof raw !== 'string' || !raw.trim()) continue;
+      const hash = await rawDescriptionHash(raw);
+      check();
+      if (wanted.delete(hash)) matches.add(hash);
+    }
+  }
+  return matches;
+}
+
 export async function scan({ signal, onProgress, current = () => true } = {}) {
   if (!globalThis.crypto?.subtle) throw new LibraryError('Use Foundry over HTTPS to scan descriptions.');
   const context = snapshot(true), compendium = pack();
@@ -113,9 +148,7 @@ export async function scan({ signal, onProgress, current = () => true } = {}) {
     if (!current()) throw new ProviderError('changed');
     verify(context, true);
   };
-  let entries;
-  try { entries = Array.from((await compendium.getIndex()).values()); }
-  catch { throw new LibraryError('Could not read the PF2e spells index. Check the compendium and scan again.'); }
+  const entries = await packIndex(compendium);
   checkScan();
   const seen = new Set(), missing = [], cached = [];
   let duplicate = 0, unsupported = 0;
@@ -129,13 +162,14 @@ export async function scan({ signal, onProgress, current = () => true } = {}) {
     for (const id of ids) {
       const found = await readSource(byId.get(id), id, context);
       checkScan();
-      if (!found) { unsupported++; continue; }
+      if (!found?.content) { unsupported++; continue; }
       const { content } = found;
       if (seen.has(content.hash)) { duplicate++; continue; }
       seen.add(content.hash);
       const entry = { id, hash: content.hash };
       batch.push(entry);
     }
+    if (!batch.length) continue;
     const hits = await cache.getMany(batch.map(item => item.hash));
     for (const item of batch) {
       const summary = hits.get(item.hash);
@@ -274,7 +308,7 @@ export async function submit(scanResult, { force = false, limit = 0, current = (
       verify(context, true);
       verify(run);
       if (!current()) throw new ProviderError('changed');
-      if (rows.some(row => row.scope === key && blocksStart(row))) throw (rejected = waitForJob());
+      if (libraryMaintenanceActive() || rows.some(row => row.scope === key && blocksStart(row))) throw (rejected = waitForJob());
       const hashes = new Set(items.map(item => item.hash));
       if (rows.some(row => row.scope === key && row.items.some(item => hashes.has(item.hash) && (pending(item) && row.state !== 'cancelled' || item.state === 'uncertain')))) {
         throw (rejected = new LibraryError('An unfinished job already contains selected spells. Resume or cancel it first.'));
@@ -319,6 +353,15 @@ async function work(job, entry, context, updateRow, dispatching) {
   let found;
   try { found = await source(entry.id, context, entry.hash); }
   catch { await change(row => pause(row, valid(context) ? 'Compendium unavailable. Resume to try again.' : changed)); return; }
+  const skipRitual = (row, item) => {
+    item.state = 'skipped';
+    delete item.summary;
+    delete item.settling;
+    delete item.estimate;
+    item.reason = 'PF2e rituals are not summarized.';
+    finish(row);
+  };
+  if (found?.ritual) { await change(skipRitual); return; }
   if (!found) {
     await change((row, item) => {
       if (item.state === 'saving') pause(row, 'Spell source changed; saved response cannot be applied.');
@@ -331,8 +374,11 @@ async function work(job, entry, context, updateRow, dispatching) {
   const save = async summary => {
     try {
       verify(context);
+      const latest = await source(entry.id, context, entry.hash);
+      if (latest?.ritual) { await change(skipRitual); return; }
+      if (!latest) throw new ProviderError('changed');
       validateSummary(summary, content.sections);
-      await cache.put(content.hash, content.sections, summary, { expected: entry.expected ?? null, current: () => valid(context) });
+      await cache.put(content.hash, content.sections, summary, { expected: entry.expected ?? null, current: () => valid(context) && !isRitual(latest.item) });
       await change((row, item) => { item.state = 'completed'; delete item.summary; delete item.reason; delete item.settling; finish(row); });
     } catch (error) {
       await change((row, item) => {
@@ -397,6 +443,7 @@ async function work(job, entry, context, updateRow, dispatching) {
   let summary, usage, failure;
   try {
     const diagnostics = failureDiagnosticsEnabled();
+    if (isRitual(found.item)) { await change(skipRitual); return; }
     summary = validateSummary(await requestSummary(content, { ...context.config, debugLogging: false,
       get failureDiagnostics() { return diagnostics && valid(context) && failureDiagnosticsEnabled(); },
       onUsage: value => { usage = value; } }, controller.signal), content.sections);
@@ -582,6 +629,17 @@ export function startJobs() {
   void tick();
 }
 
+// Use the runner's lock without recovering or mutating any checkpoint.
+export async function withIdleJobs(task) {
+  const identity = scope(), key = await digest(identity);
+  if (!navigator.locks) throw new LibraryError('Browser job locking unavailable.');
+  return navigator.locks.request(`${ID}-jobs:${key}`, { ifAvailable: true }, async lock => {
+    if (!lock || (await records(key)).some(blocksStart)) throw waitForJob();
+    check(identity);
+    return task();
+  });
+}
+
 export async function listJobs() {
   const identity = scope(), key = await digest(identity);
   check(identity);
@@ -609,7 +667,7 @@ export async function action(id, verb, { current = () => true } = {}) {
     if (verb === 'pause' && active(job.state)) stop(job, 'paused');
     if (verb === 'cancel' && job.state !== 'completed') stop(job, 'cancelled');
     if (!context) return;
-    if (rows.some(row => row.scope === key && blocksStart(row))) throw waitForJob();
+    if (libraryMaintenanceActive() || rows.some(row => row.scope === key && blocksStart(row))) throw waitForJob();
     if (active(job.state) || job.state === 'completed' || job.state === 'cancelled' && verb !== 'retry') throw new LibraryError('Job cannot be resumed or retried in its current state.');
     if (verb === 'retry') for (const item of job.items) {
       if (['failed', 'uncertain'].includes(item.state)) { item.state = 'pending'; delete item.reason; delete item.receipt; delete item.name; delete item.retried; }

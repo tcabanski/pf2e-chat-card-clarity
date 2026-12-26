@@ -114,6 +114,22 @@ test('access invalidation names no spell and only notifies previous recipients',
   assert.deepEqual(w.calls.filter(call => call.data.op === 'invalidate').map(call => [call.to, call.data]), [['p', { op: 'invalidate' }]]);
 });
 
+test('ritual metadata blocks history lookup and live sharing even with a matching hash', async () => {
+  const w = world(), gm = w.add('gm', 4), p = w.add('p', 1);
+  gm.start(); p.start(); await flush();
+  const item = gm.messages.get('cast').item;
+  item.isRitual = true;
+  await p.sharing.request('cast', hash);
+  gm.sharing.publish('cast', hash, summary); await flush();
+  assert.equal(gm.lookups, 0);
+  assert.deepEqual(p.painted, []);
+  item.isRitual = false;
+  p.messages.get('cast').item.system.ritual = {};
+  await p.sharing.request('cast', hash);
+  gm.sharing.publish('cast', hash, summary); await flush();
+  assert.deepEqual(p.painted, []);
+});
+
 test('public-only player sharing, authorized GM whispers, and blind denial', async () => {
   const w = world(), gm = w.add('gm', 4), other = w.add('other', 3), unlisted = w.add('unlisted', 3), p = w.add('p', 1);
   for (const c of [gm, other, unlisted, p]) c.start();

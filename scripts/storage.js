@@ -89,6 +89,7 @@ export class SpellCache {
   #creating;
   #tail = Promise.resolve();
   #plans = new WeakMap();
+  #clearPlans = new WeakMap();
   constructor(canWrite) { this.canWrite = canWrite; }
   get inventoryRevision() { return this.#revision; }
   invalidate() {
@@ -272,12 +273,100 @@ export class SpellCache {
     }
     return { version: 4, entries };
   }
+  // Unlike reads by hash, a clear can encounter unrelated journals. Never
+  // treat their presence (or a malformed module flag) as permission to delete.
+  async #clearRows(pack, ids, check) {
+    this.#checkPack(pack, check, true);
+    let docs;
+    try { docs = await pack.getDocuments({ _id__in: ids }); } catch { throw unsafe(); }
+    this.#checkPack(pack, check, true);
+    if (!Array.isArray(docs)) throw unsafe();
+    const rows = new Map();
+    for (const doc of docs) {
+      if (!doc || !ids.includes(doc.id) || rows.has(doc.id) || doc.pack !== LIBRARY) throw unsafe();
+      rows.set(doc.id, null);
+      if (doc.folder || Object.keys(doc.flags ?? {}).some(key => key !== ID)) continue;
+      try { this.#entry(doc); } catch { continue; }
+      rows.set(doc.id, JSON.stringify(doc.toObject?.() ?? doc));
+    }
+    if (ids.some(id => !rows.has(id) && pack.index?.has(id))) throw conflict();
+    return rows;
+  }
+
+  async #clearSnapshot(pack, check) {
+    const rows = new Map();
+    if (!pack) return rows;
+    this.#checkPack(pack, check, true);
+    const index = await pack.getIndex().catch(() => { throw unsafe(); });
+    if (typeof index?.keys !== 'function') throw unsafe();
+    const ids = [...index.keys()];
+    for (let i = 0; i < ids.length; i += BATCH) {
+      for (const [id, value] of await this.#clearRows(pack, ids.slice(i, i + BATCH), check)) {
+        if (value !== null) rows.set(id, value);
+      }
+    }
+    return rows;
+  }
+
+  async planClear(current) {
+    const check = this.#guard(true, current), revision = this.#revision;
+    const pack = await this.#pack(check, true), rows = await this.#clearSnapshot(pack, check);
+    check();
+    if (game.packs.get(LIBRARY) !== (pack ?? undefined) || revision !== this.#revision) throw conflict();
+    const plan = Object.freeze({ count: rows.size, world: game.world.id });
+    this.#clearPlans.set(plan, { check, revision, pack, rows });
+    return plan;
+  }
+
+  async applyClear(plan) {
+    const prepared = this.#clearPlans.get(plan);
+    if (!prepared) throw conflict();
+    this.#clearPlans.delete(plan);
+    const { check, revision, pack, rows } = prepared;
+    return this.#serialize(async () => {
+      check();
+      if (revision !== this.#revision || await this.#pack(check, true) !== pack) throw conflict();
+      const fresh = await this.#clearSnapshot(pack, check);
+      check();
+      if (pack) this.#checkPack(pack, check, true);
+      if (revision !== this.#revision || fresh.size !== rows.size || [...rows].some(([id, value]) => fresh.get(id) !== value)) throw conflict();
+      const outcome = { deleted: 0, remaining: rows.size, attempted: false, reason: '' };
+      const ids = [...rows.keys()];
+      for (let i = 0; i < ids.length; i += BATCH) {
+        const batch = ids.slice(i, i + BATCH), before = this.#revision;
+        try {
+          const current = await this.#clearRows(pack, batch, check);
+          this.#checkPack(pack, check, true);
+          if (before !== this.#revision || batch.some(id => current.get(id) !== rows.get(id))) throw conflict();
+          outcome.attempted = true;
+          // ponytail: Foundry deletes by ID, not by expected revision. Keep the
+          // check adjacent; atomic compare-and-delete would need server support.
+          // A failed request can still have deleted some documents. Count only
+          // confirmed absences from both the fresh document query and the index.
+          let rejected = false;
+          try { await foundry.documents.JournalEntry.deleteDocuments(batch, { pack: LIBRARY, render: false }); }
+          catch { rejected = true; }
+          finally { this.invalidate(); }
+          const after = await this.#clearRows(pack, batch, check);
+          const removed = batch.filter(id => !after.has(id)).length;
+          outcome.deleted += removed;
+          outcome.remaining -= removed;
+          if (rejected || removed !== batch.length) throw unverified();
+        } catch (error) {
+          outcome.reason = error instanceof LibraryError ? error.message : unverified().message;
+          break;
+        }
+      }
+      return outcome;
+    });
+  }
+
   async planImport(data, current) {
     const all = importEntries(data), entries = all.filter(entry => isHash(entry.hash));
     const check = this.#guard(true, current);
-    await this.#pack(check, true);
+    if (entries.length) await this.#pack(check, true);
     const revision = this.#revision;
-    const stored = await this.getMany(entries.map(entry => entry.hash));
+    const stored = entries.length ? await this.getMany(entries.map(entry => entry.hash)) : new Map();
     check();
     const plan = { added: 0, replaced: 0, unchanged: 0, legacySkipped: all.length - entries.length };
     const changes = [];

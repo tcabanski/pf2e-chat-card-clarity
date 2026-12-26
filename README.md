@@ -1,6 +1,14 @@
-# PF2e Chat Card Clarity — v0.9.6
+# PF2e Chat Card Clarity — v0.9.7
 
 Spell chat cards can show a short combat reference without modifying the chat message or removing PF2e rolls, links, and controls. For **Foundry VTT v14** and **PF2e 8.x** (integration based on 8.7.2). Summaries live in one private compendium per world. An AI provider is optional: reading, importing, exporting, and inventory scans do not call one.
+
+## What changed in v0.9.7
+
+The default summary prompt aims for roughly 40–45% fewer words where useful, with no length cap. It groups related rules to reduce repetition and puts mechanical accuracy first. Custom prompts keep their style and still use the shared mechanical safeguards. Existing v4 summaries, settings, and job checkpoints are unchanged; nothing regenerates automatically.
+
+PF2e rituals are excluded by item metadata before any spell-library lookup or generation, including on-demand actions. Their native cards stay unchanged, even if a matching summary already exists. JSON import skips exact `s4:` hashes of current rituals in `pf2e.spells-srd` and reports the count before and after import. v4 files contain no item metadata, so an unknown historic hash (for example, from an older description) cannot be identified as a ritual. Unmatched `s4:` versions remain importable, and legacy-only hashes are still reported and skipped. Import does not remove existing entries.
+
+The processing GM can use **Open Spell Library → Clear spell library…**. Export JSON first if you may want to restore summaries. Pause or cancel active jobs and wait for requests and saves to finish, then review the count and world in the confirmation. Cancel is the default. Clear uses no AI, keeps the private compendium and unrelated journals, and leaves settings, credentials, job history, and uncertain request records intact. If clear stops partway through, review the reported count and reopen the library before retrying. Resuming or retrying a job later is a separate action that may repopulate the library and incur charges.
 
 ## What changed in v0.9.6
 
@@ -54,7 +62,7 @@ Only an explicitly classified, untitled introductory paragraph without controls 
 
 1. **While still on v0.7**, finish or cancel outstanding jobs. Wait for any in-flight requests to settle. Turn off automatic requests.
 2. Open **Spell Cache → Cache tools → Export JSON**. Export from the location holding your summaries. For browser-local data, use the original browser profile and Foundry origin. For shared data, use the existing authorized v0.7 setup to export. If you used both, keep both files and review which export should win for matching hashes before importing. Treat the files as private.
-3. Install v0.9.6, then enable it in the destination PF2e world. Once published, use the [v0.9.6 manifest](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.9.6/module.json) in **Setup → Add-on Modules → Install Module**. A fresh installation can skip the export and import steps.
+3. Install v0.9.7, then enable it in the destination PF2e world. Once published, use the [v0.9.7 manifest](https://github.com/tcabanski/pf2e-chat-card-clarity/releases/download/v0.9.7/module.json) in **Setup → Add-on Modules → Install Module**. A fresh installation can skip the export and import steps.
 4. On a GM browser, enable **Manage summaries in this GM session** in **Configure Settings → PF2e Chat Card Clarity**. Open **Spell Library → Import JSON**. Choose the v4 export, review added/replaced/unchanged counts, then confirm. Check the result and a known card. If a write could not be verified, review the library and re-import the same file; already-applied entries will be counted as unchanged.
 5. A v0.7 v4 export can mix portable `s4:` entries with legacy-only `s3:` entries. Import validates the whole file, counts valid legacy entries as skipped, and stores only the `s4:` entries. Invalid records or older file formats are rejected. Keep the original export; v0.9 does not convert old hashes.
 6. No old database, replica, credentials, or unfinished jobs are migrated or deleted. Installing this module does **not** stop or change the separately hosted v0.7 service. If you want AI, review the browser provider and limits; enter a key for the intended endpoint if needed. The new **Request AI results for new spells** setting starts **off**, even if an older version had automatic requests enabled.
@@ -91,7 +99,7 @@ Node.js 22+, Python 3.10+, and an installed Chromium for the browser checks (`CH
 ```sh
 npm test
 node tests/browser-check.mjs
-python3 tools/build.py --version 0.9.6
+python3 tools/build.py --version 0.9.7
 bash -n tools/release.sh
 git diff --check
 ```

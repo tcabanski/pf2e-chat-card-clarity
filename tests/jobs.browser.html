@@ -381,6 +381,30 @@ try {
     Date.now = now; controlled = undefined;
     IDBDatabase.prototype.transaction = originalTransaction;
   }
+  const ritualId = 'metadata-check';
+  const ritual = { id: ritualId, pack, type: 'spell', system: { description: { value: '<p>One creature moves 15 feet.</p>' }, ritual: {} } };
+  documents.clear(); documents.set(ritualId, ritual);
+  index.splice(0, index.length, { _id: ritualId });
+  const cacheCalls = [];
+  const methods = ['get', 'getMany', 'prepare', 'put'];
+  const originals = methods.map(method => cache[method]);
+  const watchCache = () => methods.forEach((method, i) => { cache[method] = (...args) => { cacheCalls.push(method); return originals[i].apply(cache, args); }; });
+  const unwatchCache = () => methods.forEach((method, i) => { cache[method] = originals[i]; });
+  watchCache();
+  assert(!(await scan()).eligible && !cacheCalls.length, 'ritual-only inventory never calls cache, not even getMany([])');
+  unwatchCache();
+  ritual.system.ritual = null;
+  game.packs.get(LIBRARY).locked = true;
+  const beforeRitual = calls;
+  const pendingRitual = await submit(await scan());
+  await state(pendingRitual.id, 'paused');
+  game.packs.get(LIBRARY).locked = false;
+  ritual.isRitual = true;
+  watchCache();
+  await action(pendingRitual.id, 'resume');
+  const stoppedRitual = await state(pendingRitual.id, 'completed');
+  assert(stoppedRitual.skipped === 1 && calls === beforeRitual && !cacheCalls.length, 'resume re-reads ritual metadata before cache or dispatch');
+  unwatchCache();
   document.querySelector('#result').textContent = 'PASS';
 } catch (error) {
   if (originalPut) cache.put = originalPut;

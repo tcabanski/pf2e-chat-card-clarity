@@ -464,6 +464,29 @@ try {
   await until(() => marked(delayedHistory));
   assert(calls === 1 && marked(delayedHistory) === conciseText, 'cached history in collapsed tab is offline');
   settings.autoWorldLibrary = true;
+  async function assertNoCacheCalls(run) {
+    const methods = ['get', 'getMany', 'prepare', 'put'];
+    const originals = methods.map(method => cache[method]);
+    const attempts = [];
+    try {
+      methods.forEach((method, i) => { cache[method] = (...args) => { attempts.push(method); return originals[i].apply(cache, args); }; });
+      await run();
+      assert(!attempts.length, `ritual must not touch the cache: ${attempts.join(', ')}`);
+    } finally {
+      methods.forEach((method, i) => { cache[method] = originals[i]; });
+    }
+  }
+  await assertNoCacheCalls(async () => {
+    for (const [i, metadata] of [{ isRitual: true }, { system: { ritual: {} } }].entries()) {
+      const ritual = msg(`ritual-${i}`, text), root = card(text), history = card(text);
+      if (metadata.system) Object.assign(ritual.item.system, metadata.system); else Object.assign(ritual.item, metadata);
+      const original = root.innerHTML, originalHistory = history.innerHTML;
+      onCreateMessage(ritual); onRenderMessage(ritual, root);
+      onRenderMessage(ritual, history, true);
+      await pause();
+      assert(root.innerHTML === original && history.innerHTML === originalHistory && calls === 1, 'ritual with matching cached hash keeps native live and history cards without a manual action');
+    }
+  });
   const detached = msg('detached', 'Only unattached doors open.');
   const detachedCard = card('Only unattached doors open.', false);
   onCreateMessage(detached); onRenderMessage(detached, detachedCard);
@@ -891,6 +914,13 @@ try {
   await pause();
   const reprocess = manualRoot.querySelector('.psh-reprocess');
   assert(reprocess && reprocess.type === 'button' && !reprocess.closest('section.card-content') && manualRoot.querySelectorAll('.psh-reprocess').length === 1 && !manualCalls, 'quiet idempotent native action outside description, cached original never auto-requests');
+  await assertNoCacheCalls(async () => {
+    manualMessage.item.isRitual = true;
+    reprocess.click();
+    await pause();
+    assert(!confirms && !manualCalls, 'a stale reprocess button cannot confirm or send a ritual');
+    delete manualMessage.item.isRitual;
+  });
   const cardClicks = [];
   manualRoot.addEventListener('click', () => cardClicks.push(true));
   let cancelConfirm;

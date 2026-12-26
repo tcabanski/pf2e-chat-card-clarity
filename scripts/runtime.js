@@ -1,6 +1,6 @@
 import { clearSummary, clearSummaries, showSummary, validateSummary, DEFAULT_SUMMARY_PROMPT } from './summary.js';
 import { createSharing } from './sharing.js';
-import { spellContent } from './content.js';
+import { isEligibleSpell, spellContent } from './content.js';
 import { LibraryError, SpellCache, LIBRARY, summaryVersion } from './storage.js';
 import { requestSummary, validateProviderConfig, validateProviderUrl, validateProviderKey, ProviderError, safeReason, failureReceipt, failureReason, failureStructure, timeoutSeconds, REASONING_EFFORTS } from './provider.js';
 
@@ -29,6 +29,9 @@ export function startSharing() {
   sharing.start();
   const invalidate = doc => { if (doc.pack === LIBRARY) cache.invalidate(); };
   for (const verb of ['create', 'update', 'delete']) globalThis.Hooks?.on?.(`${verb}JournalEntry`, invalidate);
+  globalThis.Hooks?.on?.('deleteJournalEntry', doc => {
+    if (doc.pack === LIBRARY && !maintenance) libraryCleared();
+  });
   const inventoryChanged = pack => { if (pack.collection === LIBRARY) cache.invalidate(); };
   for (const verb of ['create', 'update', 'delete']) globalThis.Hooks?.on?.(`${verb}Compendium`, inventoryChanged);
 }
@@ -193,10 +196,12 @@ export function beginLocalBatch() {
 }
 export function endLocalBatch() { localBatch = false; refreshActions(); }
 function requireGM() { if (!isDesignatedGM()) throw new Error('Only the elected processing GM can manage summaries.'); }
+export const libraryMaintenanceActive = () => maintenance;
 export async function maintain(task) {
   requireGM();
-  if (localBatch || queue.busy || maintenance || manual) throw new Error('Wait for active requests or cancel processing, then try again.');
+  if (localBatch || queue.busy || maintenance || manual || confirming) throw new LibraryError('Finish or cancel pending work and wait for active requests to settle, then try again.');
   maintenance = true;
+  batchRevision++;
   refreshActions();
   try { return await task(); } finally { maintenance = false; refreshActions(); }
 }
@@ -227,9 +232,11 @@ function obtain(content, config, { signal, liveCheck, storageCheck }) {
       if (!sameConfig(current, config) || !canGenerate()) throw new ProviderError(liveCheck ? 'cancelled' : 'changed');
       return requestConfig(current);
     };
+    if (!storageCheck()) throw new ProviderError('cancelled');
     const hit = await libraryGet(content).catch(() => { throw new ProviderError('cache'); });
     if (hit !== null) { await check(); return hit; }
-    await cache.prepare(() => !signal.aborted);
+    if (!storageCheck()) throw new ProviderError('cancelled');
+    await cache.prepare(() => !signal.aborted && storageCheck());
     let summary;
     try {
       try {
@@ -408,7 +415,7 @@ export function isNewMessage(message, now, readyAt) {
   return Number.isFinite(stamp) && stamp >= readyAt && stamp >= now - LIVE_MS && stamp <= now + 5000;
 }
 function spellVisible(message) {
-  return message?.visible && message.isContentVisible && !message.isRoll && message.item?.type === 'spell';
+  return message?.visible && message.isContentVisible && !message.isRoll && isEligibleSpell(message.item);
 }
 function publicSpell(message) {
   return spellVisible(message) && !message.blind && !message.whisper?.length && !message.isPrivate
@@ -457,6 +464,14 @@ function refreshCards(includeProcessor = false) {
     }
   }
 }
+export function libraryCleared() {
+  session.abort();
+  session = new AbortController();
+  sharing.invalidate();
+  sharedRequests.clear();
+  recent.clear();
+  if (game.user?.isGM) refreshCards(true);
+}
 export function refreshVisibility() {
   sharedRequests.clear();
   refreshCards();
@@ -481,7 +496,7 @@ async function sharedContent(id, permitted) {
 async function lookup(id) {
   try {
     const signal = session.signal;
-    const shared = await sharedContent(id, message => isDesignatedGM() && publicSpell(message));
+    const shared = await sharedContent(id, message => !maintenance && isDesignatedGM() && publicSpell(message));
     if (!shared || signal.aborted || !shared.valid()) return null;
     const summary = await libraryGet(shared.content);
     if (!summary || signal.aborted || !shared.valid()) return null;
@@ -490,7 +505,7 @@ async function lookup(id) {
 }
 async function publish(id, content, summary, valid) {
   try {
-    const shared = await sharedContent(id, message => isDesignatedGM() && publicSpell(message));
+    const shared = await sharedContent(id, message => !maintenance && isDesignatedGM() && publicSpell(message));
     if (!shared || !valid() || !shared.valid()) return;
     if ((await spellContent(game.messages.get(id)?.item))?.hash !== content.hash || !valid() || !shared.valid()) return;
     await sharing.publish(id, shared.content.hash, summary);
@@ -641,6 +656,7 @@ function reprocessButton(message, root, section) {
       showingOriginal = section.querySelector('.psh-summary-toggle')?.textContent === 'Show summary';
       stage = 'cache-failure';
       const expected = await summaryVersion((await cache.getMany([content.hash])).get(content.hash) ?? null);
+      if (!valid()) throw new ProviderError('cancelled');
       await cache.prepare(valid);
       await check();
       stage = 'provider-failure';
@@ -705,7 +721,7 @@ export function onCreateMessage(message) {
   if (!isDesignatedGM() || !visibleSpell(message) || !isNewMessage(message, now, started)) return;
   if (recent.has(message.id)) return;
   // Casts overlapping a local batch stay cache-only, even if rendering finishes after release.
-  recent.set(message.id, { expires: now + LIVE_MS, attempted: localBatch, batchRevision, autoRequest: autoEnabled(),
+  recent.set(message.id, { expires: now + LIVE_MS, attempted: localBatch || maintenance, batchRevision, autoRequest: autoEnabled(),
     content: spellContent(message.item).catch(() => { outcome(message.item, null, 'miss', 'render-failure'); return null; }) });
   // Creation and chat rendering may arrive in either order.
   const root = rendered.get(message.id)?.root.deref();

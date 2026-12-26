@@ -69,6 +69,16 @@ export function worldFixture(game, database = new Map()) {
     JournalEntry: {
       async createDocuments(data, options) { return write(data, options, false); },
       async updateDocuments(data, options) { return write(data, options, true); },
+      async deleteDocuments(ids, { pack, render }) {
+        const stored = database.get(world);
+        if (pack !== stored.collection || render !== false || !ids.length || ids.length > 16) throw new Error('Incorrect delete options');
+        const removed = ids.slice(0, state.deleteLimit ?? ids.length);
+        for (const key of removed) {
+          if (!stored.rows.delete(key)) throw new Error('Unexpected delete');
+        }
+        if (state.deleteLimit != null) throw new Error('Synthetic partial delete');
+        return removed;
+      },
     },
   };
   return Object.assign(state, { database, reset: () => database.get(world)?.rows.clear() });

@@ -5,8 +5,8 @@
 <pre id="result">RUNNING</pre>
 <script type="module">
 import { worldFixture } from './world-fixture.js';
-import { ID, cache, initSharing, startSharing, isDesignatedGM } from '../scripts/runtime.js';
-import { spellContent } from '../scripts/content.js';
+import { ID, cache, initSharing, startSharing, isDesignatedGM, onRenderMessage } from '../scripts/runtime.js';
+import { rawDescriptionHash, spellContent } from '../scripts/content.js';
 const assert = (condition, description) => { if (!condition) throw new Error(description); };
 const until = async predicate => {
   const end = Date.now() + 3500;
@@ -30,7 +30,8 @@ const spell = (id, value) => ({ id, pack, type: 'spell', name: `Synthetic spell 
 const one = spell('one', '<p>Only silver doors open.</p>'), another = spell('two', '<p>Only glass doors open.</p>');
 let releaseScan, scanGate, releasePaid, paidGate, failureStatus, calls = 0;
 const privateDetail = '<b>fake-private-body</b> https://synthetic.invalid/path fake-provider-key abcdef0123456789';
-game.packs.set(pack, { collection: pack, getIndex: async () => [one, another], getDocument: async id => [one, another].find(doc => doc.id === id), async getDocuments() { if (scanGate) await scanGate; return [one, another]; } });
+const documents = [one, another];
+game.packs.set(pack, { collection: pack, getIndex: async () => documents.map(({ id }) => ({ _id: id })), getDocument: async id => documents.find(doc => doc.id === id), async getDocuments({ _id__in }) { if (scanGate) await scanGate; return documents.filter(doc => _id__in.includes(doc.id)); } });
 globalThis.fetch = async url => {
   assert(url === settings.providerUrl, 'only fake provider endpoint allowed');
   calls++;
@@ -73,9 +74,36 @@ try {
   transfer({ version: 4, entries: [entry, entry] });
   await until(() => /duplicate/i.test(message()));
   assert(server.writes === 0 && !dialog && !calls, 'invalid file never prompts or mutates');
-  transfer({ version: 4, entries: [entry, { hash: 's3:1234567890123456', summary: { original: true } }] });
-  await until(() => message().includes('1 legacy-only skipped'));
-  assert(dialog.content.includes('1 to add, 0 to replace, 0 unchanged. 1 legacy-only') && server.writes === 1 && !calls, 'valid mixed import confirms counts without calling AI');
+  const rituals = [spell('ritual-a', '<!-- raw ritual 🐉 -->'), spell('ritual-b', '<p>Unlabeled text.</p>')];
+  rituals[0].system.ritual = {};
+  rituals[1].isRitual = true;
+  rituals[0].name = one.name; // The imported historical raw version is indistinguishable from an ordinary spell.
+  documents.push(...rituals);
+  const ritualEntries = await Promise.all(rituals.map(async item => ({ hash: await rawDescriptionHash(item.system.description.value), summary: { original: true } })));
+  const originalGetMany = cache.getMany, originalPlanImport = cache.planImport;
+  const lookedUp = [], planned = [];
+  cache.getMany = function (hashes, ...args) { lookedUp.push(hashes); return originalGetMany.call(this, hashes, ...args); };
+  cache.planImport = function (data, ...args) { planned.push(data.entries.map(record => record.hash)); return originalPlanImport.call(this, data, ...args); };
+  try {
+    const legacy = { hash: 's3:1234567890123456', summary: { original: true } };
+    transfer({ version: 4, entries: [entry, legacy, ...ritualEntries] });
+    await until(() => message().includes('1 legacy-only skipped') && message().includes('2 ritual entries skipped'));
+    assert(dialog.content.includes('1 to add, 0 to replace, 0 unchanged. 1 legacy-only') && dialog.content.includes('2 ritual entries will be skipped.') && dialog.no.default && server.writes === 1 && !calls, 'mixed import confirms skipped counts with native Cancel default and no AI');
+    assert(JSON.stringify(planned) === JSON.stringify([[a.hash, legacy.hash]]) && JSON.stringify(lookedUp) === JSON.stringify([[a.hash]]), 'current ritual hashes never reach library planning or lookup; unmatched and legacy entries remain compatible');
+    transfer({ version: 4, entries: [ritualEntries[0]] });
+    await until(() => message().includes('1 ritual entry skipped'));
+    assert(dialog.content.includes('1 ritual entry will be skipped.') && find('activity').getAttribute('role') === 'status' && planned.at(-1).length === 0 && lookedUp.length === 1 && server.writes === 1 && !calls, 'ritual-only import announces the skip without a cache lookup or write');
+    const compendium = game.packs.get(pack), lastDialog = dialog;
+    game.packs.delete(pack);
+    try {
+      transfer({ version: 4, entries: [ritualEntries[0]] });
+      await until(() => message().includes('PF2e spells compendium is unavailable'));
+      assert(planned.length === 2 && lookedUp.length === 1 && dialog === lastDialog && server.writes === 1, 'unavailable ritual metadata stops import before library access or confirmation');
+    } finally { game.packs.set(pack, compendium); }
+  } finally {
+    cache.getMany = originalGetMany; cache.planImport = originalPlanImport;
+    documents.splice(2);
+  }
   transfer({ version: 4, entries: [{ hash: a.hash, summary: { original: true } }] });
   await until(() => message().includes('1 replaced'));
   assert(dialog.content.includes('0 to add, 1 to replace, 0 unchanged') && (await cache.get(a.hash, a.sections)).original, 'exact hash replaces previous summary');
@@ -280,6 +308,10 @@ try {
       doc.querySelector('[data-failure-details] details').open = true;
       manual.hidden = false; manual.value = actualReports[1]; manual.focus(); manual.select();
       assert(doc.activeElement === manual && scrolling.scrollWidth <= scrolling.clientWidth, `open preview and manual copy fit at ${width}px ${theme}`);
+      const clearControl = doc.querySelector('[data-do="clear"]');
+      clearControl.disabled = false;
+      clearControl.focus();
+      assert(doc.activeElement === clearControl && scrolling.scrollWidth <= scrolling.clientWidth, `clear control fits and takes focus at ${width}px ${theme}`);
       const bottom = doc.querySelector('[data-do="overwrite"]');
       bottom.disabled = false; bottom.closest('details').open = true;
       bottom.focus(); scrolling.scrollTop = scrolling.scrollHeight;
@@ -303,8 +335,41 @@ try {
   find('active-job').querySelector('[data-verb="pause"]').click();
   await until(() => message().includes('Paused'));
   assert(find('metrics').textContent.includes('Waiting for in-flight') && !find('metrics').textContent.includes(' left'), 'paused receipts show settling, not ETA');
+  assert(app.element.querySelector('[data-do="clear"]').disabled, 'clear unavailable while paused requests settle');
   secondGate.resolve();
   await until(() => message().includes('Completed'));
+  const clear = () => app.element.querySelector('[data-do="clear"]');
+  await until(() => !clear().disabled);
+  const raw = '<p>The target can open only silver doors.</p>';
+  const item = spell('clear-card-item', raw), content = await spellContent(item);
+  await cache.put(content.hash, content.sections, { sections: [{ id: 0, role: 'mechanics', bullets: ['Silver doors only.'] }] });
+  const messageDoc = { id: 'clear-card', item, visible: true, isContentVisible: true, isRoll: false };
+  game.messages = new Map([[messageDoc.id, messageDoc]]);
+  const card = document.createElement('article');
+  card.innerHTML = `<div class="pf2e chat-card item-card" data-cast-rank="1"><section class="card-content">${raw}</section></div>`;
+  document.body.append(card);
+  onRenderMessage(messageDoc, card, true);
+  await until(() => card.querySelector('.psh-summary-toggle'));
+  const beforeClear = (await cache.exportData()).entries.length, beforeCalls = calls;
+  const privatePack = game.packs.get('world.pf2e-chat-card-clarity-library');
+  assert(beforeClear > 0 && clear().getAttribute('aria-describedby') && !find('clear-library').hidden, 'processing GM has labeled clear action');
+  privatePack.locked = true;
+  press('clear');
+  await until(() => message().includes('Unlock'));
+  privatePack.locked = false;
+  accept = false;
+  press('clear');
+  await until(() => message().includes('Clear cancelled'));
+  assert(dialog.no.default && !dialog.yes.default && dialog.content.includes(`${beforeClear} saved summaries`) && dialog.content.includes(game.world.id) && dialog.content.includes('Export JSON'), 'explicit scoped confirmation defaults to cancel');
+  assert((await cache.exportData()).entries.length === beforeClear, 'cancellation preserves summaries');
+  accept = true;
+  press('clear');
+  await until(() => message().includes('Cleared'));
+  assert((await cache.exportData()).entries.length === 0 && calls === beforeCalls && game.packs.get(privatePack.collection) === privatePack, 'clear deletes records only and calls no provider');
+  assert(!card.querySelector('.psh-summary-toggle') && card.querySelector('.card-content > p')?.outerHTML === raw, 'clear restores native rules on rendered history');
+  assert(find('inventory').textContent.includes('Counts will refresh'), 'clear invalidates the scanned inventory');
+  press('clear');
+  await until(() => message().includes('No verified summaries'));
   await close(app);
   document.querySelector('#result').textContent = 'PASS';
 } catch (error) {

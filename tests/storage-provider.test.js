@@ -26,12 +26,13 @@ test('outbound system prompt keeps mechanical rules when custom style replaces t
   await requestSummary(content, config);
 
   const [style, shared] = prompts[0].split('\n\n');
-  assert.ok(style.includes('each independent rule its own bullet'));
+  assert.ok(style.includes('give unrelated rules separate bullets'));
   assert.ok(style.includes('qualifications with their parent'));
-  assert.ok(style.includes('about 20 words per bullet when practical'));
+  assert.ok(style.includes('40–45% fewer words than the source where useful, not a limit'));
+  assert.ok(style.includes('one subject, duration or label'));
   assert.equal(prompts[1], config.summaryPrompt + '\n\n' + shared);
   for (const phrase of [
-    'actor, actual target, beneficiary and decision maker', 'visible effects, sensory details and appearance choices',
+    'actor, actual target, beneficiary and decision maker', 'only play-relevant sensory details and appearance choices', 'including parenthetical traits', 'whose level or rank is used', 'what each calculation measures',
     'timing', 'thresholds', 'negations', 'exceptions', 'heightening replaces or adds',
     'resets, disruption, suppression and conditional inaction', 'Reserve Ends: for what actually ends',
     'conditions by name', 'never by list index or by repeating placeholders', 'exactly once in its own source section',

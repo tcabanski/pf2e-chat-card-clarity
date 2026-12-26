@@ -1,6 +1,6 @@
-import { ID, cache, isDesignatedGM, maintain, bindFailureCopy, failureDiagnosticsEnabled } from './runtime.js';
+import { ID, cache, isDesignatedGM, maintain, libraryCleared, bindFailureCopy, failureDiagnosticsEnabled } from './runtime.js';
 import { LibraryError, MAX_IMPORT_BYTES, parseLibrary } from './storage.js';
-import { scan, scanCurrent, submit, listJobs, action, workflowGuard, localReadiness, jobCostWarning, jobFailureReason } from './jobs.js';
+import { scan, scanCurrent, submit, listJobs, action, workflowGuard, localReadiness, jobCostWarning, jobFailureReason, withIdleJobs, matchingRitualHashes } from './jobs.js';
 import { ProviderError, safeReason, failureStructure } from './provider.js';
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
@@ -16,6 +16,11 @@ const jobState = job => job.waiting ? 'Waiting' : ({ pending: 'Queued', running:
 const jobCounts = job => `${job.completed} saved · ${job.failed} failed · ${job.skipped} skipped · ${job.pending} remaining · ${job.uncertain} uncertain.`;
 const status = (label, done, total, started = Date.now()) => ({ label, done, total, started });
 const confirm = (title, body, label) => DialogV2.confirm({ classes: ['psh-cache-dialog'], window: { title }, content: `<p>${body}</p>`, modal: true, rejectClose: false, yes: { label, default: false }, no: { label: 'Cancel', default: true } });
+const escapeText = value => {
+  const node = document.createElement('span');
+  node.textContent = value;
+  return node.innerHTML;
+};
 let state;
 
 export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
@@ -132,6 +137,8 @@ export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
       text(find('result'), gm && (showingJob || jobError) && current?.finished && (!current.job || current.error) ? `Last action: ${current.label}` : '');
       find('gm').hidden = !gm;
       find('processor').hidden = !elected;
+    find('clear-library').hidden = !elected;
+    button('clear').disabled = !elected || Boolean(session.busy) || jobBlocks();
       button('import').disabled = !elected || Boolean(session.busy) || jobBlocks();
       button('export').disabled = Boolean(session.busy);
       for (const verb of ['scan', 'generate', 'overwrite']) button(verb).disabled = Boolean(session.busy) || jobBlocks();
@@ -228,25 +235,45 @@ export class CacheMenu extends HandlebarsApplicationMixin(ApplicationV2) {
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       session.activity = status(`Exported ${data.entries.length} saved versions.`);
     }));
+    listen(button('clear'), 'click', () => void run('Checking saved summaries…', async () => {
+      const allowed = workflowGuard();
+      const current = () => !signal.aborted && sameScope() && allowed();
+      const plan = await cache.planClear(current);
+      if (!plan.count) { session.activity = status('No verified summaries to clear in this world. Nothing changed.'); return; }
+      session.activity = status('Waiting for clear confirmation…'); render();
+      const count = `${plan.count} saved ${plan.count === 1 ? 'summary' : 'summaries'}`;
+      if (!current() || !await confirm('Clear spell library?', `Permanently delete ${count} from this world (${escapeText(plan.world)}) only? To keep a copy, cancel and use Export JSON first. No AI requests.`, 'Clear spell library')) {
+        session.activity = status('Clear cancelled. No summaries changed.'); return;
+      }
+      if (!current()) throw new ProviderError('changed');
+      const result = await maintain(() => withIdleJobs(() => cache.applyClear(plan)));
+      if (result.attempted) libraryCleared();
+      session.activity = { ...status(result.reason
+        ? `Clear stopped: ${result.deleted} deleted · ${result.remaining} not verified deleted. ${result.reason}`
+        : `Cleared ${count} from this world.`), error: Boolean(result.reason) };
+    }));
     listen(button('import'), 'click', () => { if (isDesignatedGM() && !session.busy && !jobBlocks()) file.click(); });
     listen(file, 'change', () => {
       const selected = file.files[0]; file.value = '';
       if (!selected) return;
-      void run('Validating JSON and checking saved versions…', async () => {
-        const current = workflowGuard();
+      void run('Checking JSON, PF2e rituals, and saved versions…', async () => {
+        const allowed = workflowGuard();
+        const current = () => !signal.aborted && allowed();
         await checkIdle();
         if (selected.size > MAX_IMPORT_BYTES) throw new LibraryError('Choose a JSON file of at most 32 MiB.');
         let json;
         try { json = new TextDecoder('utf-8', { fatal: true }).decode(await selected.arrayBuffer()); }
         catch { throw new LibraryError('Choose a readable UTF-8 JSON file. No entries were written.'); }
-        const data = { version: 4, entries: parseLibrary(json) };
-        const plan = await cache.planImport(data, current);
-        if (signal.aborted || !current() || !await confirm('Import spell summaries?', `${plan.added} to add, ${plan.replaced} to replace, ${plan.unchanged} unchanged.${plan.legacySkipped ? ` ${plan.legacySkipped} legacy-only entries will be skipped.` : ''} Unmentioned versions stay as they are. No AI requests.`, 'Import JSON')) {
+        const entries = parseLibrary(json);
+        const rituals = await matchingRitualHashes(entries.map(entry => entry.hash), current);
+        const plan = await cache.planImport({ version: 4, entries: entries.filter(entry => !rituals.has(entry.hash)) }, current);
+        const ritualCount = `${rituals.size} ${rituals.size === 1 ? 'ritual entry' : 'ritual entries'}`;
+        if (!current() || !await confirm('Import spell summaries?', `${plan.added} to add, ${plan.replaced} to replace, ${plan.unchanged} unchanged.${plan.legacySkipped ? ` ${plan.legacySkipped} legacy-only entries will be skipped.` : ''} ${ritualCount} will be skipped. Unmentioned versions stay as they are. No AI requests.`, 'Import JSON')) {
           session.activity = status('Import cancelled. No summaries changed.'); return;
         }
-        const total = data.entries.length, started = Date.now();
+        const total = entries.length, started = Date.now();
         const report = value => {
-          session.activity = status(`${counts(value)}${value.reason ? ` · ${value.remaining} not verified. ${value.reason}` : '.'}`, total - value.remaining, total, started);
+          session.activity = status(`${counts(value)} · ${ritualCount} skipped${value.reason ? ` · ${value.remaining} not verified. ${value.reason}` : '.'}`, total - value.remaining, total, started);
           render();
         };
         await checkIdle();

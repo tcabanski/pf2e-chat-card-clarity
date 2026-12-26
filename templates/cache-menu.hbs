@@ -22,6 +22,11 @@
     </div>
     <input type="file" accept=".json,application/json" data-file aria-label="Choose a Spell Library JSON file" hidden>
   </fieldset>
+  <fieldset data-clear-library hidden>
+    <legend>Remove world summaries</legend>
+    <p class="hint" id="{{id}}-clear-hint">Deletes saved summaries in this world only. Export JSON first if you want to restore them later. No AI requests.</p>
+    <button type="button" data-do="clear" aria-describedby="{{id}}-clear-hint">Clear spell library…</button>
+  </fieldset>
   <fieldset data-processor>
     <legend>Generate PF2e spell summaries</legend>
     <p class="hint">Scan the PF2e spells compendium for free. Generation sends spell rules to your configured provider and may cost money.</p>

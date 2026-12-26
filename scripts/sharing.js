@@ -1,5 +1,7 @@
 import { validateSummary } from './summary.js';
 
+import { isEligibleSpell } from './content.js';
+
 const ID = 'pf2e-chat-card-clarity';
 const QUERY = `${ID}.sharing`;
 const token = value => typeof value === 'string' && /^[\w:-]{1,128}$/.test(value);
@@ -220,7 +222,7 @@ export function createSharing({ eligible, changed, lookup, receive, revoked = ()
     if (!token(id)) return null;
     const doc = game?.messages?.get?.(id);
     return doc?.id === id && doc.visible === true && doc.isContentVisible === true && doc.isRoll === false
-      && doc.blind === false && doc.item?.type === 'spell' && Array.isArray(doc.whisper) ? doc : null;
+      && doc.blind === false && isEligibleSpell(doc.item) && Array.isArray(doc.whisper) ? doc : null;
   }
   function allowed(id, viewer) {
     if (!active(viewer)) return false;

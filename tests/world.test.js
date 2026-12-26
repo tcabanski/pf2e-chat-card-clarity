@@ -10,6 +10,43 @@ const entry = (n, value = original) => ({ hash: hash(n), summary: value });
 const data = (...entries) => ({ version: 4, entries });
 const login = (world, gm) => (globalThis.game = { world: { id: world }, user: { id: gm, isGM: true }, packs: new Map() });
 
+test('clear confirms an exact world snapshot and only counts verified deletions', async t => {
+  const g = login('clear-world', 'gm');
+  const server = worldFixture(g);
+  t.after(() => { delete globalThis.foundry; delete globalThis.game; });
+  let elected = true;
+  const cache = new SpellCache(() => elected);
+  const empty = await cache.planClear();
+  assert.deepEqual(empty, { count: 0, world: 'clear-world' });
+  assert.equal((await cache.applyClear(empty)).attempted, false);
+  assert.equal(g.packs.size, 0);
+  await cache.applyImport(await cache.planImport(data(entry(1), entry(2), entry(3))));
+  const pack = g.packs.get(LIBRARY), stored = server.database.get(g.world.id);
+  stored.rows.set('unrelated', { _id: 'unrelated', name: 'Synthetic unrelated note' });
+  stored.rows.get(hash(3).slice(3, 19)).flags.other = { keep: true };
+  const stale = await cache.planClear();
+  assert.equal(stale.count, 2);
+  stored.rows.get(hash(1).slice(3, 19)).flags['pf2e-chat-card-clarity'].summary = summary;
+  await assert.rejects(cache.applyClear(stale), /changed/);
+  const revoked = await cache.planClear();
+  elected = false;
+  await assert.rejects(cache.applyClear(revoked), /access changed/);
+  elected = true;
+  const locked = await cache.planClear();
+  pack.locked = true;
+  await assert.rejects(cache.applyClear(locked), /Unlock/);
+  pack.locked = false;
+  server.deleteLimit = 1;
+  const result = await cache.applyClear(await cache.planClear());
+  assert.equal(result.deleted, 1);
+  assert.equal(result.remaining, 1);
+  assert.match(result.reason, /verified/);
+  server.deleteLimit = undefined;
+  assert.equal((await cache.applyClear(await cache.planClear())).deleted, 1);
+  assert.equal(g.packs.get(LIBRARY), pack);
+  assert.deepEqual([...stored.rows.keys()], [hash(3).slice(3, 19), 'unrelated']);
+});
+
 test('native world persistence, strict replacement, and safe reads and writes', async t => {
   t.mock.method(globalThis, 'fetch', () => assert.fail('No provider needed'));
   t.after(() => { delete globalThis.foundry; delete globalThis.game; });
