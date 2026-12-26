@@ -1,4 +1,4 @@
-import { effectiveSummaryPrompt, validateSummary, SummaryPlaceholderError, SummaryStructureError, sectionContext, safeHeading, safeKind, safeRole, linkedTitle, hasSourceTable } from './summary.js';
+import { effectiveSummaryPrompt, validateSummary, SummaryPlaceholderError, SummaryStructureError, sectionContext, safeHeading, safeKind, safeRole, linkedTitle, actionChoice, hasSourceTable } from './summary.js';
 
 const MAX_RESPONSE_BYTES = 128 * 1024;
 export const REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -296,8 +296,9 @@ export function transport(content) {
       });
       return context[slot].id;
     });
-    const linked = linkedTitle(section);
+    const linked = linkedTitle(section), cost = actionChoice(section);
     return { id, kind, title: linked ? encode(linked) : title, text: encode(text), ...(group === undefined ? {} : { group }),
+      ...(cost ? { actionCost: encode(cost) } : {}),
       ...(hasSourceTable(section) ? { table: true } : {}), ...(Number.isSafeInteger(ordinal) ? { ordinal } : {}) };
   });
   return { sections, context, map };

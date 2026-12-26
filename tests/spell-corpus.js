@@ -1,6 +1,35 @@
 // Short paraphrased and synthetic examples, not rules references. Each expectation names a DOM
 // location and a mechanical distinction that must survive the round trip.
+export const glyph = cost => `<span class="action-glyph">${cost}</span>`;
+const wave = `<p>${glyph(2)} <strong>(somatic, verbal)</strong> Save: @Check[reflex]{Reflex}. On failure, slide 5 feet.</p>` +
+  `<p>${glyph(3)} <strong>(somatic, verbal)</strong> Use @Template[cone|distance:15]{Cone}; save: @Check[fortitude]{Fortitude}.</p>` +
+  '<p><strong>Two Rounds</strong> Mark all targets until dawn.</p>';
+const lantern = `<ol><li><p>${glyph('A')} <strong>(verbal)</strong> Light once.</p><p>Optional @Check[will]{Will} to dim.</p></li>` +
+  `<li>${glyph('D')} <strong>(somatic, verbal)</strong> Light twice.</li><li>${glyph('T')} Light three times.</li></ol>`;
+export const actionNegatives = [
+  `<p>Spend ${glyph(2)} to ring.</p><p>${glyph(3)} Ring twice.</p>`,
+  `<p><strong>${glyph(2)}</strong> Ring.</p><p>${glyph(3)} Ring twice.</p>`,
+  `<p>${glyph(2)}</p><p>Ring.</p><p>${glyph(3)} Ring twice.</p>`,
+  `<p>${glyph(2)} <strong>(verbal)</strong></p><p>${glyph(3)} Ring twice.</p>`,
+  `<p>${glyph(2)} Ring.</p><p>${glyph('D')} Ring twice.</p>`,
+  `<p>${glyph('R')} Ring.</p><p>${glyph(3)} Ring twice.</p>`,
+  `<p><span class="action-glyph" data-action="roll">2</span> Roll.</p><p>${glyph(3)} Ring twice.</p>`,
+  `<p><button class="action-glyph">2</button> Ring.</p><p>${glyph(3)} Ring twice.</p>`,
+  `<p><strong>Failure</strong> ${glyph(2)} Ring.</p><p>${glyph(3)} Ring twice.</p>`,
+  `<p>${glyph(2)} Ring.</p><ul><li>${glyph(3)} Ring twice.</li></ul>`,
+  `<ul><li><p>Start here.</p><p>${glyph(2)} Ring.</p></li><li><p>${glyph(3)} Ring twice.</p></li></ul>`,
+  `<ul><li>Start here.<ul><li>${glyph(2)} Ring.</li><li>${glyph(3)} Ring twice.</li></ul></li></ul>`,
+];
 export const spells = [
+  ['Elemental Annihilation Wave (synthetic)', wave,
+    [['choice', '[ACTION_GLYPH_0_2]', '(somatic, verbal); save: [CHECK_1_REFLEX]', '> Failure: slide 5 ft.'],
+      ['choice', '[ACTION_GLYPH_2_3] (somatic, verbal); [TEMPLATE_3_CONE]; save: [CHECK_4_FORTITUDE]'],
+      ['choice', 'Mark all targets until dawn']],
+    [['ul ul li', 'Failure: slide 5 ft.'], ['li a', 'Cone'], ['summary', 'Two Rounds']]],
+  ['Signal Lantern (synthetic)', lantern,
+    [['choice', '[ACTION_GLYPH_0_A]', '(verbal); light once'], ['mechanics', 'Optional [CHECK_1_WILL] to dim'],
+      ['choice', '[ACTION_GLYPH_2_D]', '(somatic, verbal); light twice'], ['choice', '[ACTION_GLYPH_3_T]', 'Light three times']],
+    [['details:first-of-type li a', 'Will'], ['summary .action-glyph', 'A'], ['summary .action-glyph', 'T']]],
   ['Blur', '<p>Gain @UUID[Item.Mist]{Concealment} for one round.</p>',
     [['mechanics', ' \t[LINK_0_CONCEALMENT] for 1 round\u00a0 ']], [['li', 'Concealment for 1 round']]],
   ['Call Spirit', '<p>Call a spirit within 30 feet unless warded. Attempt @Check[will]{Will}.</p>' +

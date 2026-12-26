@@ -6,10 +6,10 @@
 <pre id="result">RUNNING</pre>
 <section id="card"></section>
 <script type="module">
-import { spells, reply } from './spell-corpus.js';
+import { spells, reply, actionNegatives } from './spell-corpus.js';
 import { spellContent } from '../scripts/content.js';
 import { showSummary, clearSummary } from '../scripts/summary.js';
-import { requestSummary } from '../scripts/provider.js';
+import { requestSummary, transport } from '../scripts/provider.js';
 import { SpellCache } from '../scripts/storage.js';
 import { worldFixture } from './world-fixture.js';
 
@@ -36,6 +36,8 @@ try {
       .replace(/\[\[.+?\]\]\{([^}]+)\}/g, '<a class="inline-roll">$1</a>');
     const nodes = [...card.querySelectorAll('a')], original = [...card.childNodes];
     const originalHTML = card.innerHTML;
+    const glyphs = [...card.querySelectorAll('.action-glyph')];
+    const glyphParents = glyphs.map(glyph => glyph.parentNode);
     const table = card.querySelector('table');
     const rowsBefore = [...card.querySelectorAll('tbody tr')];
     let tableClicks = 0;
@@ -70,6 +72,18 @@ try {
       const headers = [...view.querySelectorAll('th[scope="row"]')];
       check(headers.every((th, i) => th.querySelector('a') === nodes[i] && th.textContent.startsWith(`${i + 1}. `)) &&
         headers[0].nextElementSibling.textContent === 'Raise 1 shield', 'ordered outcome headings and attached group body');
+    }
+    if (glyphs.length) {
+      const headings = [...view.querySelectorAll('summary.psh-action-choice')];
+      check(headings.length === glyphs.length && view.querySelectorAll('.action-glyph').length === glyphs.length, 'one glyph per cost heading');
+      for (const [i, glyph] of glyphs.entries()) {
+        check(headings[i].querySelector('.action-glyph') === glyph && glyph.getBoundingClientRect().height > 0, 'same visible native glyph');
+      }
+      const labels = glyphs.length === 2 ? ['2 actions', '3 actions'] : ['1. 1 action', '2. 2 actions', '3. 3 actions'];
+      check(headings.every((heading, i) => heading.getAttribute('aria-label') === labels[i]), 'accessible costs and ordinals');
+      if (glyphs.length === 3) check(nodes[0].closest('details') === disclosures[0], 'group continuation in first choice');
+      else check(nodes[0].closest('details') === disclosures[0] && nodes[1].closest('details') === disclosures[1] &&
+        disclosures[0].textContent.includes('(somatic, verbal)'), 'inline mechanics and controls in own choice');
     }
     if (disclosures.length > 1) {
       const [first, second] = disclosures;
@@ -145,6 +159,27 @@ try {
       try { showSummary(card, content, saved); } catch (error) { rejected = error instanceof TypeError; }
       check(rejected && card.innerHTML === before, 'missing live table fails before moving nodes');
     }
+    if (glyphs.length) {
+      const first = saved.sections[0], legacy = { sections: saved.sections.map(({ id, bullets }) => ({ id, bullets })) };
+      const mechanics = structuredClone(saved);
+      mechanics.sections[0].role = 'mechanics';
+      for (const summary of [legacy, mechanics]) {
+        showSummary(card, content, summary);
+        check(!glyphs[0].closest('summary') && glyphs[0].closest('.psh-summary li'), 'legacy and mechanics glyph stays in bullets');
+        clearSummary(card);
+      }
+      const ambiguous = structuredClone(saved);
+      ambiguous.sections[0].bullets = [...first.bullets.slice(1), first.bullets[0]];
+      check(showSummary(card, content, ambiguous) === 'partial-original' && glyphs[0].parentNode.matches('.psh-summary > p'),
+        'ambiguous heading extraction keeps original mechanics');
+      clearSummary(card);
+      check(card.innerHTML === originalHTML && glyphs.every((glyph, i) => glyph.parentNode === glyphParents[i]), 'restore exact glyph DOM');
+      if (glyphs.length === 2) globalThis.actionKeyboardFixture = () => {
+        card.innerHTML = originalHTML;
+        showSummary(card, content, saved);
+        card.querySelector('summary').focus();
+      };
+    }
     if (name === 'Dinosaur Form (synthetic)') keyboardFixture = () => {
       card.innerHTML = originalHTML;
       card.style.width = '320px';
@@ -175,6 +210,19 @@ try {
       check(showSummary(card, content, unsafe) === 'displayed' && card.querySelector('li a') === nodes[0], 'non-choice links stay in bullets');
       clearSummary(card);
     }
+  }
+  current = 'Action choice negatives';
+  for (const html of actionNegatives) {
+    const content = await spellContent({ type: 'spell', system: { description: { value: html } } });
+    const wire = transport(content);
+    check(wire.sections.every(s => !s.actionCost), html);
+    const target = wire.sections.find(s => s.text.includes(wire.context[0].id));
+    if (target.title) continue;
+    globalThis.fetch = async () => reply(wire.sections.map(s => [s === target ? 'choice' : 'mechanics', s.text]));
+    let reason;
+    try { await requestSummary(content, { model: 'fixture', url: 'https://offline.invalid' }); }
+    catch (error) { reason = error.subreason; }
+    check(reason === 'titleRequired', html);
   }
   keyboardFixture();
   result.textContent = 'PASS';

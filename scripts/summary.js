@@ -9,6 +9,7 @@ const invalid = () => { throw new TypeError('Invalid spell summary or ambiguous 
 export const DEFAULT_SUMMARY_PROMPT = `Write a PF2e GM combat reference card in terse stat-block fragments, not full sentences. Completeness and accuracy first, scanability second, brevity third. Use plain mechanical labels (Damage, Chain, Limits, Ends), semicolons, ft., Fort, Ref, Will and compact heightening notation (+1d12). Give each independent rule its own bullet. Keep qualifications with their parent rule. Aim for about 20 words per bullet when practical; use more for accuracy. Omit pure flavor and decorative ability names. Use Effect: directly before a linked effect, Size: and Speed: for movement stats, Trigger: for triggers, and Failure: / Critical Failure: for save degrees. Keep linked comparisons and their blocking roles together in one bullet, separate from damage and other rules. Never invent a Form: label for choice descriptions. Never repeat section.title or other headers already shown, including Heightened (+1); give only the mechanics under them. Separate save outcomes, restrictions, triggers, termination and heightening. Before returning, check every source section for missing mechanics.`;
 const roles = ['mechanics', 'mixed', 'flavor', 'outcome', 'heightening', 'trigger', 'restriction', 'choice', 'phase', 'step', 'original'];
 const SUMMARY_GUARDRAILS = `Return only JSON like {"sections":[{"id":0,"role":"mechanics","bullets":["Duration: 1 round"]}]}. Example format only. Classify every section in order with its original id. Use only these fields. Choose one role: ${roles.join(', ')}. Source kind, group and ordinal describe markup, not roles. Use choice for any titled alternative, whether a paragraph or the first section of an ordered or unordered list item. Keep later sections of that item in its group; use phase for stages and step for sequential instructions. Use outcome for a titled degree or random result. Use choice for random results that are also selectable. Preserve the selection or rolling rules separately; ordered result numbers display automatically. Titles display automatically. For linked choice or outcome titles, put the title's placeholders together in the first bullet (copy the title, or use only its placeholders in order). Put mechanics in following bullets. Even title links must appear exactly once in their own section; do not repeat the link labels.
+For alternatives marked actionCost, use choice. Put that exact placeholder alone in the first bullet, then put all mechanics and casting components in the following bullets. The glyph moves to the heading only for choice; for other roles keep it in context.
 Preserve ALL mechanical effects, negations, exceptions, traits, numbers, thresholds, sizes, movement modes and speeds, targeting, origins, costs, triggers, timing, durations, checks, degrees, damage, conditions, restrictions and heightening. Name each actor, actual target, beneficiary and decision maker distinctly. Preserve visible effects, sensory details and appearance choices that affect play. Keep traits and exceptions with the effect they qualify. Distinguish optional from mandatory and instead from also. State what heightening replaces or adds. Distinguish resets, disruption, suppression and conditional inaction from termination. Reserve Ends: for what actually ends and say when. Never move rules between sections. Retain every rule in mixed prose. Only pure introductory atmosphere in the first untitled common paragraph without controls, followed by rules, may be flavor with []. Never omit a heading, list item, prohibition or rule.
 For every section marked "table":true use role original with "bullets":[] even for random results. Never invent a title or flatten rows into bullets. Use ＜, ＞, ≤ or ≥ for numeric comparisons.
 For risky comparisons, ambiguity or uncertain roles, use role original with "bullets":[] to restore the source section and its controls automatically. Return no placeholders for original or flavor. Use {"original":true} for the whole card when no useful safe summary is possible.
@@ -123,7 +124,8 @@ export function validateSummary(value, sections, requireRoles = false) {
       if (structured && entry.role !== 'flavor') fail('emptySection');
       if (entry.bullets.length || i !== 0 || value.sections.length === 1 || source && (source.kind !== 'common' || source.group !== undefined || source.title || tokens.length)) fail('flavorSection');
     }
-    if (source && ['choice', 'outcome'].includes(entry.role) && !source.title && !linkedTitle(source)) fail('titleRequired');
+    if (source && ['choice', 'outcome'].includes(entry.role) && !source.title && !linkedTitle(source)
+      && !(entry.role === 'choice' && actionChoice(source))) fail('titleRequired');
     if (source && entry.role === 'choice' && source.group !== undefined && source.group !== i) fail('choiceGroup');
     actual.push(entry.role === 'original' ? tokens : entry.bullets.flatMap(ids));
     expected.push(tokens);
@@ -239,6 +241,27 @@ const linkedTitles = new WeakMap();
 export const linkedTitle = section => linkedTitles.get(section);
 const otherControls = CONTROL.split(', ').filter(rule => !['a', '.content-link', '[data-uuid]', '[draggable="true"]', '[role="link"]', '[tabindex]'].includes(rule)).join(', ');
 const headingLink = ({ type, node }) => type === 'UUID' || (node?.matches('a[data-uuid]') && node.getAttribute('data-uuid') && !node.matches(otherControls));
+const actionCosts = { 1: '1 action', 2: '2 actions', 3: '3 actions', A: '1 action', D: '2 actions', T: '3 actions' };
+const nonGlyphControls = `${CONTROL.replace(', .action-glyph', '')}, [role]`;
+function glyphCost(node) {
+  if (node?.localName !== 'span' || !node.matches('.action-glyph') || hidden(node)
+    || node.matches(nonGlyphControls) || node.getAttributeNames().some(name => name.startsWith('on'))
+    || ![...node.childNodes].every(child => child.nodeType === 3)) return;
+  const label = clean(node.textContent);
+  if (Object.hasOwn(actionCosts, label)) return actionCosts[label];
+}
+const actionChoices = new WeakMap();
+export const actionChoice = section => actionChoices.get(section)?.slot;
+
+// Only direct leaders of authored paragraphs or list items, never continuations.
+function actionBlock(glyph) {
+  const block = glyph?.parentNode;
+  if (!block?.matches?.('p, li') || firstContent(block.childNodes) !== glyph) return;
+  if (block.parentNode?.matches?.('li')) {
+    return firstContent(block.parentNode.childNodes) === block ? block.parentNode : undefined;
+  }
+  return block;
+}
 function headingNode(node) {
   while (node?.nodeType === 1 && node.matches('em, i, span, u, small') && !node.matches(CONTROL)) {
     const children = [...node.childNodes].filter(meaningful);
@@ -266,7 +289,7 @@ function withoutLinkedTitle(title, bullets) {
   }
 }
 
-function sourceSections(root, text, tokens) {
+function sourceSections(root, text, tokens, actionCandidates) {
   const sections = [];
   // Record additional display titles only after the legacy paragraph joins.
   const titles = new Map();
@@ -299,7 +322,17 @@ function sourceSections(root, text, tokens) {
       if (label) titles.set(sections.length, label);
     }
     const id = sections.length;
-    const heading = (group === undefined || group === id) && headingNode(firstContent(nodes));
+    const first = firstContent(nodes);
+    const heading = (group === undefined || group === id) && headingNode(first);
+    const cost = kind !== 'outcome' && (group === undefined || group === id) && glyphCost(first);
+    if (cost && tokens[startSlot]?.node === first) {
+      const block = actionBlock(first);
+      const rest = nodes.slice(nodes.indexOf(first) + 1).filter(meaningful);
+      if (rest[0]?.nodeType === 1 && rest[0].matches('strong, b') && !rest[0].matches(CONTROL)) rest.shift();
+      if (block && rest.length && !rest[0].matches?.(BLOCK)) {
+        actionCandidates.push({ id, block, cost, slot: `{{${startSlot}}}` });
+      }
+    }
     if (heading) candidates.set(id, [heading, startSlot]);
     sections.push({ id, kind, title, text: body, ...(group === undefined ? {} : { group }) });
   }
@@ -425,10 +458,11 @@ export function summarySource(root) {
     if (type === 'UUID' && /^[a-zA-Z0-9]{16}$/.test(value)) value = undefined;
     if (/^(Actor|Item|JournalEntry|Scene|RollTable|Compendium|Macro|Playlist|User|Token|ChatMessage)$/i.test(type)) value = undefined;
     const glyph = node?.classList.contains('action-glyph');
-    if (glyph) value = ({ A: '1 action', D: '2 actions', T: '3 actions', R: 'reaction', F: 'free action' })[label] ?? node.getAttribute('title') ?? undefined;
+    if (glyph) value = (Object.hasOwn(actionCosts, label) ? actionCosts[label] : ({ R: 'reaction', F: 'free action' })[label]) ?? node.getAttribute('title') ?? undefined;
     return { id: `{{${i}}}`, type: node ? (glyph ? 'Action glyph' : node.localName) : type, value, label: label || node?.getAttribute('title') || node?.getAttribute('aria-label') || undefined };
   });
-  const sections = sourceSections(root, text, tokens);
+  const actionCandidates = [];
+  const sections = sourceSections(root, text, tokens, actionCandidates);
   let offset = 0, index = 0;
   for (const section of sections) {
     const ranges = [];
@@ -441,6 +475,11 @@ export function summarySource(root) {
     offset += section.text.length + 1;
   }
   if (index !== tables.length) invalid();
+  const options = actionCandidates.filter(({ id, slot }) => sections[id]?.text.startsWith(slot) && !hasSourceTable(sections[id]));
+  for (const option of options) {
+    if (options.some(peer => peer.cost !== option.cost && peer.block.parentNode === option.block.parentNode
+      && peer.block.localName === option.block.localName)) actionChoices.set(sections[option.id], option);
+  }
   return { text, tokens, context, sections };
 }
 
@@ -588,10 +627,13 @@ export function showSummary(section, content, value) {
     const restore = (!entry.role && !entry.bullets.length) || (links.length > 1
       && (!entry.role || links.join() !== entry.bullets.flatMap(ids).filter(isDocumentLink).join()));
     const linked = ['choice', 'outcome'].includes(entry.role) && linkedTitle(source);
-    const body = linked && ids(linked).every(id => headingLink({ node: controlFor(id) })) && withoutLinkedTitle(linked, entry.bullets);
-    const missingBody = linked && (!body || (!body.length && /[\p{L}\p{N}]/u.test(source.text.slice(linked.length))));
+    const cost = entry.role === 'choice' && actionChoices.get(source);
+    const glyph = cost && controlFor(cost.slot);
+    const body = linked ? ids(linked).every(id => headingLink({ node: controlFor(id) })) && withoutLinkedTitle(linked, entry.bullets)
+      : cost && glyphCost(glyph) === cost.cost && actionBlock(glyph) && withoutLinkedTitle(cost.slot, entry.bullets);
+    const missingBody = cost ? !body?.length : linked && (!body || (!body.length && /[\p{L}\p{N}]/u.test(source.text.slice(linked.length))));
     const role = restore || missingBody ? 'original' : entry.role ?? source.kind;
-    return { ...source, role, linked, bullets: body || entry.bullets };
+    return { ...source, role, linked, cost, bullets: body || entry.bullets };
   });
   const multipleChoices = entries.filter(e => e.role === 'choice').length > 1;
   const partial = entries.some(e => e.role === 'original');
@@ -599,7 +641,7 @@ export function showSummary(section, content, value) {
   // Plain echoes add neither alternate text nor useful structure.
   if (entries.every(e => e.role === 'original' || (e.role === 'common' || e.role === 'mechanics') && e.bullets.length === 1 && e.bullets[0] === e.text)) return 'low-benefit';
   let steps, outcomeTable;
-  for (const { id, role, title, text, kind, group, ordinal, linked, bullets } of entries) {
+  for (const { id, role, title, text, kind, group, ordinal, linked, cost, bullets } of entries) {
     const numbered = value.sections[id].role && ordinal !== undefined;
     const heading = `${numbered ? `${ordinal}. ` : ''}${title.replace(/:$/, '')}`;
     if (role === 'flavor') continue;
@@ -679,7 +721,12 @@ export function showSummary(section, content, value) {
       detail.className = 'psh-summary-choice';
       const disclosure = doc.createElement('summary');
       if (linked) appendLinkedTitle(disclosure, numbered ? `${ordinal}. ` : '', linked);
-      else disclosure.textContent = numbered ? heading : title;
+      else if (cost) {
+        disclosure.className = 'psh-action-choice';
+        const prefix = numbered ? `${ordinal}. ` : '';
+        disclosure.setAttribute('aria-label', `${prefix}${cost.cost}${title ? `: ${title}` : ''}`);
+        appendText(disclosure, `${prefix}${cost.slot}${title ? ` ${title}` : ''}`);
+      } else disclosure.textContent = numbered ? heading : title;
       detail.append(disclosure);
       disclosure.addEventListener('click', event => {
         const link = linked && event.target.closest('a');

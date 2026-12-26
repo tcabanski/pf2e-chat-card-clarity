@@ -77,6 +77,16 @@ try {
       await key('Enter', 13, '\r');
       assert.equal(await evaluate('document.querySelector("details").dataset.activated'), 'yes');
       assert.equal(await evaluate('document.querySelector("details").open'), false);
+      await evaluate('actionKeyboardFixture()');
+      const { nodes } = await command('Accessibility.getFullAXTree', {}, sessionId);
+      assert.ok(nodes.some(n => n.name?.value === '2 actions' && n.role?.value === 'DisclosureTriangle'));
+      assert.equal(await evaluate('document.activeElement.matches("summary.psh-action-choice")'), true);
+      assert.equal(await evaluate('getComputedStyle(document.activeElement).outlineWidth'), '2px');
+      assert.ok(await evaluate('document.activeElement.getBoundingClientRect().height >= 44'));
+      await key(' ', 32, ' ');
+      assert.equal(await evaluate('document.querySelector("details").open'), true);
+      await key('Enter', 13, '\r');
+      assert.equal(await evaluate('document.querySelector("details").open'), false);
     }
     await command('Target.closeTarget', { targetId });
     console.log(`${fixture}: PASS`);

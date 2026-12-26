@@ -245,6 +245,7 @@ button.psh-setting:focus-visible {
   min-height: 24px;
   cursor: pointer;
 }
+.psh-summary details > summary.psh-action-choice { overflow-wrap: anywhere; }
 .psh-summary :is(summary, th[scope="row"]) > a[data-uuid] {
   white-space: normal;
   overflow-wrap: anywhere;

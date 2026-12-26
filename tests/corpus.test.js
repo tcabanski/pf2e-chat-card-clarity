@@ -5,7 +5,7 @@ import { summarySource, linkedTitle, validateSummary } from '../scripts/summary.
 import { requestSummary, safeReason, transport } from '../scripts/provider.js';
 import { SpellCache, parseLibrary } from '../scripts/storage.js';
 import { worldFixture } from './world-fixture.js';
-import { spells, reply } from './spell-corpus.js';
+import { spells, reply, glyph, actionNegatives } from './spell-corpus.js';
 
 // Minimal tree for the corpus's fixed subset of author markup. The browser
 // fixture independently uses the HTML parser, enrichment and real DOM nodes.
@@ -16,10 +16,11 @@ function source(html) {
     if (part.startsWith('</')) assert.equal(stack.pop().name, part.slice(2, -1));
     else if (part.startsWith('<')) {
       const [name, ...attrs] = part.slice(1, -1).split(' ');
-      assert.ok(['li', 'ul', 'ol', 'p', 'strong', 'b', 'h2', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'a', 'em', 'i', 'button'].includes(name));
+      assert.ok(['li', 'ul', 'ol', 'p', 'strong', 'b', 'h2', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'a', 'em', 'i', 'button', 'span'].includes(name));
       const attributes = new Map(attrs.map(attr => attr.split('=').map(value => value.replaceAll('"', ''))));
-      const node = { name, localName: name, nodeType: 1, childNodes: [], matches: selector => selector.split(', ').some(rule =>
-        rule === name || rule === 'a[data-uuid]' && name === 'a' && attributes.has('data-uuid') || rule.startsWith('.') && attributes.get('class') === rule.slice(1) || rule === '[data-uuid]' && attributes.has('data-uuid')),
+      const node = { name, localName: name, nodeType: 1, parentNode: parent, childNodes: [], matches: selector => selector.split(', ').some(rule =>
+        rule === name || rule === 'a[data-uuid]' && name === 'a' && attributes.has('data-uuid') || rule.startsWith('.') && attributes.get('class') === rule.slice(1) || /^\[[\w-]+\]$/.test(rule) && attributes.has(rule.slice(1, -1))),
+        getAttributeNames: () => [...attributes.keys()],
         classList: { contains: value => attributes.get('class') === value }, getAttribute: key => attributes.get(key) ?? null,
         hasAttribute: key => attributes.has(key),
         get textContent() { return this.childNodes.map(n => n.data ?? n.textContent).join(''); },
@@ -79,6 +80,41 @@ for (const [name, html, rows, checks] of spells) test(name, async t => {
     assert.ok(!rules.includes(content.sections[0].text));
   }
   for (const [, expected] of checks) assert.ok(rules.includes(expected.replace(/^\d+\. /, '')), expected);
+});
+
+test('action choices add only wire hints and preserve s4 sections, groups and slots', async t => {
+  const wave = source(spells[0][1]);
+  const lantern = source(spells[1][1]);
+  assert.deepEqual(wave.sections.map(({ title, text }) => [title, text]), [
+    ['', '{{0}} (somatic, verbal) Save: {{1}}. On failure, slide 5 feet.'],
+    ['', '{{2}} (somatic, verbal) Use {{3}}; save: {{4}}.'],
+    ['Two Rounds', 'Two Rounds Mark all targets until dawn.'],
+  ]);
+  assert.deepEqual(transport(wave).sections.map(s => s.actionCost), ['[ACTION_GLYPH_0_2]', '[ACTION_GLYPH_2_3]', undefined]);
+  assert.deepEqual(transport(lantern).sections.map(s => [s.group, s.ordinal, s.actionCost]), [
+    [0, 1, '[ACTION_GLYPH_0_A]'], [0, undefined, undefined], [2, 2, '[ACTION_GLYPH_2_D]'], [3, 3, '[ACTION_GLYPH_3_T]'],
+  ]);
+  const mixed = transport(source(`<p>${glyph(1)} Ring.</p><p>${glyph('D')} Ring twice.</p>`));
+  assert.deepEqual(mixed.context.map(c => c.value), ['1 action', '2 actions']);
+  assert.deepEqual(mixed.sections.map(s => s.actionCost), mixed.context.map(c => c.id));
+  let rows;
+  t.mock.method(globalThis, 'fetch', async () => reply(rows));
+  for (const html of actionNegatives) {
+    const content = source(html), wire = transport(content);
+    assert.ok(wire.sections.every(s => s.actionCost === undefined), html);
+    rows = wire.sections.map(s => ['mechanics', s.text]);
+    const target = wire.sections.find(s => s.text.includes(wire.context[0].id));
+    if (!target.title) {
+      rows[target.id][0] = 'choice';
+      await assert.rejects(requestSummary(content, config), { subreason: 'titleRequired' }, html);
+    }
+  }
+  rows = spells[0][2].map(row => [...row]);
+  rows[0][0] = 'outcome';
+  await assert.rejects(requestSummary(wave, config), { subreason: 'titleRequired' });
+  rows[0][0] = 'choice';
+  rows[0][1] = rows[1][1].split(' ')[0];
+  await assert.rejects(requestSummary(wave, config), { category: 'placeholders' });
 });
 
 test('linked headings do not affect s4 partitions, joins or wire shape', () => {
