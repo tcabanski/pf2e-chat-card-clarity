@@ -74,7 +74,8 @@ export function validateSummary(value, sections, requireRoles = false) {
       missingIds: Array.isArray(sections) ? sections.slice(0, 256).map((_, i) => i).filter(i => !present.has(i)) : [] });
   }
   const structured = requireRoles || Object.hasOwn(value.sections[0] ?? {}, 'role');
-  let total = 0, originals = 0;
+  let total = 0, originals = 0, presentation;
+  const restore = [];
   const actual = [];
   const expected = [];
   for (let i = 0; i < value.sections.length; i++) {
@@ -85,7 +86,8 @@ export function validateSummary(value, sections, requireRoles = false) {
     if (!exactKeys(entry, structured ? ['id', 'role', 'bullets'] : ['id', 'bullets'])) fail('sectionShape');
     if (structured && !roles.includes(entry.role)) fail('sectionRole');
     if (entry.id !== i) fail('sectionId', { expected: i, actual: Number.isSafeInteger(entry.id) ? entry.id : undefined,
-      issue: value.sections.slice(0, i).some(row => row.id === entry.id) ? 'duplicate ID' : 'wrong ID' });
+      issue: value.sections.some((row, index) => index !== i && row?.id === entry.id) ? 'duplicate ID'
+        : Number.isInteger(entry.id) && entry.id >= 0 && entry.id < sections?.length ? 'out of order' : 'wrong ID' });
     if (!Array.isArray(entry.bullets)) fail('bulletList');
     if ((total += entry.bullets.length) > 256) fail('bulletLimit', { expected: 256, actual: total });
     let hasParent = false;
@@ -93,6 +95,7 @@ export function validateSummary(value, sections, requireRoles = false) {
       const bullet = entry.bullets[j];
       const at = (rule, issue) => fail(rule, { bullet: j + 1, issue });
       if (typeof bullet !== 'string') at('bulletText', 'not text');
+      if (/[\p{Cc}\p{Bidi_Control}\u200b\u2028\u2029\ufeff]/u.test(bullet)) at('unsafe', 'control character');
       if (!bullet.trim() || bullet.trim() === '>') at('empty', 'blank');
       if (!bullet.isWellFormed()) at('bulletText', 'malformed Unicode');
       if (bullet.length > 2048) fail('bulletText', { bullet: j + 1, issue: 'too long', expected: 2048, actual: bullet.length });
@@ -100,45 +103,66 @@ export function validateSummary(value, sections, requireRoles = false) {
       const nested = bullet.startsWith('> ');
       const body = nested ? bullet.slice(2) : bullet;
       if ((nested && !hasParent) || body !== body.trim()) at('bulletText', 'invalid nesting');
-      if (/[<>]/.test(body)) at('unsafe', 'markup');
-      if (/[\p{Cc}\p{Bidi_Control}\u200b\u2028\u2029\ufeff]/u.test(body)) at('unsafe', 'control character');
+      if (/[<>]/.test(body)) at('unsafe', !requireRoles || /<[!?/A-Za-z]/.test(body) ? 'markup' : 'angle syntax');
       if (/@[\w-]+\[|\[\[/.test(body) || /[{}\[\]]|\b[A-Z][A-Z_]*_\d+_[A-Z0-9_]+\b/i.test(body.replace(/\{\{\d+\}\}/g, ''))) at('unsafe', 'placeholder syntax');
-      if (/^(?:#{1,6} |[-*+] |\d+[.)] )|`|\*\*|__|\]\(/.test(body)) at('unsafe', 'Markdown');
+      if (requireRoles && /^[•+*-](?: |$)|`/.test(body)) at('unsafe', 'Markdown');
+      if (/^(?:#{1,6} |[-*+] |\d+[.)] )|`|\*\*|__|\]\(/.test(body) || requireRoles && /(?:^|\s)(?:\*[^*]+\*|_[^_]+_|~~.+~~)/.test(body)) {
+        if (!requireRoles || presentation) at('unsafe', 'Markdown');
+        // Defer only a presentation defect. All structure, text and slot
+        // checks still run with the candidate's actual bullets in place.
+        presentation = { ...location, bullet: j + 1, issue: 'Markdown' };
+      }
       if (!nested) hasParent = true;
     }
     if (sections && (source?.id !== i || typeof source.text !== 'string')) fail('sourceMismatch');
     const tokens = source ? ids(source.text) : [];
-    // Only the fresh decoded reply can be rewritten. Discard a mistaken
-    // classification, but never let the table claim another section's slots.
-    if (requireRoles && hasSourceTable(source) && entry.role !== 'original') {
-      const supplied = entry.bullets.flatMap(ids);
-      const present = new Set(supplied);
-      checkIds(supplied, tokens.filter(token => present.has(token)), () => location);
-      entry = value.sections[i] = { id: i, role: 'original', bullets: [] };
-    }
+    // Validate the supplied slots before discarding a flattened table.
+    const table = requireRoles && hasSourceTable(source) && entry.role !== 'original';
+    if (table) restore.push(i);
     if (entry.role === 'original') {
       if (entry.bullets.length) fail('originalBullets');
       originals++;
-    } else if (entry.role === 'flavor' || !entry.bullets.length) {
+    } else if (!table && (entry.role === 'flavor' || !entry.bullets.length)) {
       // An empty legacy introduction is restored verbatim at display time.
       if (structured && entry.role !== 'flavor') fail('emptySection');
       if (entry.bullets.length || i !== 0 || value.sections.length === 1 || source && (source.kind !== 'common' || source.group !== undefined || source.title || tokens.length)) fail('flavorSection');
     }
-    if (source && ['choice', 'outcome'].includes(entry.role) && !source.title && !linkedTitle(source)
+    if (!table && source && ['choice', 'outcome'].includes(entry.role) && !source.title && !linkedTitle(source)
       && !(entry.role === 'choice' && actionChoice(source))) fail('titleRequired');
-    if (source && entry.role === 'choice' && source.group !== undefined && source.group !== i) fail('choiceGroup');
+    if (!table && source && entry.role === 'choice' && source.group !== undefined && source.group !== i) fail('choiceGroup');
     actual.push(entry.role === 'original' ? tokens : entry.bullets.flatMap(ids));
     expected.push(tokens);
   }
   const flattened = actual.flat();
-  const locate = (id, issue, i) => {
+  const locate = (id, issue) => {
     const expectedSection = expected.findIndex(tokens => tokens.includes(id));
-    let occurrences = 0;
-    i ??= issue === 'missing' ? expectedSection : actual.findIndex(tokens => {
-      occurrences += tokens.filter(token => token === id).length;
-      return occurrences >= (issue === 'duplicate' ? 2 : 1);
-    });
-    return { ...sectionContext(sections?.[i], value.sections[i], i), expectedSection,
+    let i = expectedSection, bullet;
+    if (issue === 'duplicate') {
+      const misplaced = actual.findIndex((tokens, index) => index !== expectedSection && tokens.includes(id));
+      if (misplaced >= 0) {
+        const row = value.sections[misplaced];
+        return { ...sectionContext(sections[misplaced], row, misplaced), expectedSection, actualSection: misplaced,
+          bullet: row.bullets.findIndex(text => ids(text).includes(id)) + 1 };
+      }
+    }
+    if (issue !== 'missing') {
+      let remaining = issue === 'duplicate' ? 2 : 1;
+      i = actual.findIndex((tokens, section) => {
+        const entry = value.sections[section];
+        if (entry.role === 'original') {
+          remaining -= tokens.filter(token => token === id).length;
+          return remaining <= 0;
+        }
+        const index = entry.bullets.findIndex(text => {
+          remaining -= ids(text).filter(token => token === id).length;
+          return remaining <= 0;
+        });
+        if (index < 0) return false;
+        bullet = index + 1;
+        return true;
+      });
+    }
+    return { ...sectionContext(sections?.[i], value.sections[i], i), bullet, expectedSection,
       actualSection: issue === 'missing' ? undefined : i };
   };
   if (sections) checkIds(flattened, expected.flat(), locate);
@@ -146,10 +170,28 @@ export function validateSummary(value, sections, requireRoles = false) {
   if (!sections && originals) {
     if (new Set(flattened).size !== flattened.length || flattened.some(id => !/^\{\{(?:0|[1-9]\d{0,8})\}\}$/.test(id))) invalidSummary('sourceMismatch');
   } else checkIds(flattened, flattened.map((_, i) => `{{${i}}}`));
-  if (sections) actual.forEach((tokens, i) => checkIds(tokens, expected[i], (id, issue) => ({
-    ...locate(id, issue, i), issue: 'wrong section', actualSection: actual.findIndex(row => row.includes(id)),
+  if (sections) actual.forEach((tokens, i) => checkIds(tokens, expected[i], id => ({
+    ...locate(id, 'unexpected'), issue: 'wrong section',
   })));
-  if (!total && !originals) invalidSummary('empty');
+  if (!total && !originals && !restore.length) invalidSummary('empty');
+  if (presentation) {
+    const source = sections?.[presentation.section];
+    if (!source || restore.length || nativeBlocks.get(source) === null
+      || source.kind === 'outcome' && presentation.role !== 'outcome'
+      || source.group !== undefined || source.ordinal !== undefined || source.kind === 'step'
+      || sections.some((row, i) => {
+        const { role, bullets } = value.sections[i];
+        if (role === 'original') return false;
+        if (actual[i].join() !== expected[i].join()) return true;
+        const title = linkedTitle(row) || actionChoice(row);
+        if (!title) return false;
+        if (role !== 'choice' && !(linkedTitle(row) && role === 'outcome')) return true;
+        const body = withoutLinkedTitle(title, bullets);
+        return !body || (!body.length && (actionChoice(row) || /[\p{L}\p{N}]/u.test(row.text.slice(title.length))));
+      })) invalidSummary('unsafe', presentation);
+    restore.push(presentation.section);
+  }
+  for (const id of restore) value.sections[id] = { id, role: 'original', bullets: [] };
   return value;
 }
 
@@ -356,6 +398,7 @@ function sourceSections(root, text, tokens, actionCandidates) {
       }
     }
     add(nodes.slice(start), kind, title, group);
+    return start === 0;
   }
   function visit(nodes, kind = 'common', group) {
     let inline = [];
@@ -380,7 +423,11 @@ function sourceSections(root, text, tokens, actionCandidates) {
         }
       } else if (node.matches('p')) {
         flush();
-        paragraph([...node.childNodes], kind, group);
+        const id = sections.length;
+        const whole = paragraph([...node.childNodes], kind, group);
+        if (whole && node.parentNode === root && sections.length === id + 1) {
+          nativeBlocks.set(sections[id], { node, text: sections[id].text });
+        }
       } else if (node.matches('h1, h2, h3, h4, h5, h6')) {
         flush();
         const title = titleOf(node);
@@ -424,6 +471,8 @@ function sourceSections(root, text, tokens, actionCandidates) {
 
 // Ranges are kept outside the frozen s4 partition and the v4 record.
 const sourceTables = new WeakMap();
+const nativeBlocks = new WeakMap();
+export const originalOnly = value => value?.original === true || value?.sections?.every(row => ['original', 'flavor'].includes(row.role));
 export const hasSourceTable = section => sourceTables.has(section);
 
 function flatten(nodes, source, tokens) {
@@ -463,8 +512,13 @@ export function summarySource(root) {
   });
   const actionCandidates = [];
   const sections = sourceSections(root, text, tokens, actionCandidates);
+  const blocks = [...root.childNodes].filter(meaningful);
   let offset = 0, index = 0;
   for (const section of sections) {
+    const block = nativeBlocks.get(section);
+    // A subsequent heading join can extend an initially standalone paragraph.
+    nativeBlocks.set(section, block?.text === section.text
+      ? { index: blocks.indexOf(block.node), offset, text: block.text } : null);
     const ranges = [];
     while (index < tables.length && tables[index].start < offset + section.text.length) {
       const { start, end } = tables[index];
@@ -533,8 +587,8 @@ export function clearSummaries() {
   active.clear();
 }
 export function clearSummary(section) { summaries.get(section)?.(); }
-export function showSummary(section, content, value) {
-  clearSummary(section);
+export function showSummary(section, content, value, preview = false) {
+  if (!preview) clearSummary(section);
   validateSummary(value, content.sections);
   if (value.original) return 'model-original';
   if (section.isContentEditable || section.matches(CONTROL)) invalid();
@@ -556,6 +610,19 @@ export function showSummary(section, content, value) {
   const list = doc.createElement('div');
   list.className = 'psh-summary';
   const slots = new Map();
+  const blocks = originalNodes.filter(meaningful);
+  const native = new Map();
+  for (const source of content.sections) {
+    const block = nativeBlocks.get(source);
+    if (!block || value.sections[source.id].role !== 'original') continue;
+    const node = blocks[block.index], before = [];
+    if (!node?.matches?.('p') || node.matches(CONTROL) || node.querySelector(BLOCK)) invalid();
+    const prefix = flatten(originalNodes.slice(0, originalNodes.indexOf(node)), false, before).text;
+    if (prefix.length + Number(Boolean(prefix)) !== block.offset || source.text !== block.text
+      || flatten([node], false, before).text !== block.text) invalid();
+    native.set(source.id, node);
+  }
+  const intact = [];
   const choices = new Map();
   const outcomeGroups = new Map();
   const headingTabIndex = new Map();
@@ -650,6 +717,13 @@ export function showSummary(section, content, value) {
     if (role !== 'step') steps = undefined;
     if (role !== 'outcome' && !outcomeBody) outcomeTable = undefined;
     if (role === 'original') {
+      const node = native.get(id);
+      if (node) {
+        const slot = doc.createComment('psh-paragraph');
+        parent.append(slot);
+        intact.push({ node, slot });
+        continue;
+      }
       const prose = chunk => {
         if (!chunk.trim()) return;
         const paragraph = doc.createElement('p');
@@ -768,17 +842,19 @@ export function showSummary(section, content, value) {
   }
   // Move each table once, leaving its descendants and their handlers in place.
   if (tables.some(table => !table.slot)) invalid();
-  const moves = tables.map(({ node, slot }) => ({ node, slot }));
+  intact.push(...tables);
+  const moves = [...intact];
   controls.forEach((node, i) => {
     const slot = slots.get(`{{${i}}}`);
-    if (tables.some(table => table.node.contains(node))) {
+    if (intact.some(block => block.node.contains(node))) {
       if (slot) invalid();
     } else {
       if (!slot) invalid();
       moves.push({ node, slot });
     }
   });
-  if (slots.size + tables.length !== moves.length) invalid();
+  if (slots.size + intact.length !== moves.length) invalid();
+  if (preview) return partial ? 'partial-original' : 'displayed';
   const placeholders = moves.map(() => doc.createComment('psh-original'));
   const toggle = doc.createElement('button');
   toggle.type = 'button';

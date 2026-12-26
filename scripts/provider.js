@@ -86,7 +86,7 @@ export class ProviderAuthError extends ProviderError {
 const number = value => Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 const pick = (value, keys) => Object.fromEntries(keys.flatMap(key => number(value?.[key]) === undefined ? [] : [[key, value[key]]]));
 const issues = ['not text', 'blank', 'malformed Unicode', 'too long', 'outer whitespace', 'whitespace, Unicode or length', 'invalid nesting', 'markup', 'control character',
-  'placeholder syntax', 'Markdown', 'missing', 'duplicate', 'unexpected', 'wrong section', 'duplicate ID', 'wrong ID'];
+  'placeholder syntax', 'Markdown', 'missing', 'duplicate', 'unexpected', 'wrong section', 'duplicate ID', 'wrong ID', 'out of order', 'angle syntax', 'executable command'];
 const finishes = ['length', 'max_tokens', 'content_filter', 'tool_calls', 'function_call', 'error', 'unknown'];
 const known = (table, key) => typeof key === 'string' && Object.hasOwn(table, key);
 function cleanContext(context) {
@@ -97,6 +97,7 @@ function cleanContext(context) {
     if (safeHeading(context.heading)) result.heading = context.heading;
   }
   if (Array.isArray(context?.missingIds)) result.missingIds = context.missingIds.slice(0, 8).filter(n => number(n) !== undefined && n < 256);
+  if (['wire', 'slots', 'sections', 'bullets'].includes(context?.stage)) result.stage = context.stage;
   if (issues.includes(context?.issue)) result.issue = context.issue;
   if (finishes.includes(context?.finish)) result.finish = context.finish;
   return result;
@@ -132,7 +133,7 @@ export function failureReason(value) {
   const unidentified = category === 'placeholders' && c.placeholder === undefined && c.issue !== undefined;
   const reason = new ProviderError(category, status, 0, !unidentified && Object.values(counts).some(Boolean) ? counts : undefined, subreason);
   const fields = [];
-  if (category === 'placeholders' || category === 'structure' && !['input', 'inputControl', 'inputSection', 'choices', 'unexpected'].includes(subreason)) fields.push('validation');
+  if (category === 'placeholders' || category === 'structure' && !['input', 'inputControl', 'inputSection', 'choices', 'unexpected'].includes(subreason)) fields.push(c.stage ? `validation (${c.stage})` : 'validation');
   if (c.section !== undefined) fields.push(`section ${c.section}${c.heading ? ` (${c.heading})` : ''} [kind ${c.kind}, role ${c.role}]`);
   const issue = unidentified && c.issue === 'unexpected' ? 'placeholder syntax' : c.issue;
   const problem = c.placeholder !== undefined
@@ -315,16 +316,42 @@ function snapshotSections(sections, value) {
   });
 }
 
-// Keep the leading nesting marker. Only numeric bounds may use ASCII angles.
+// Each independent bound must have a complete operand. Never translate a
+// fragment of a tag, chained comparison or second nesting marker.
+function comparison(clause, shorthand) {
+  const matches = [...clause.matchAll(/[<>]=?|[≤≥＜＞=]/g)];
+  if (matches.length !== 1) return clause;
+  const [{ index, 0: op }] = matches;
+  const left = clause.slice(0, index), right = clause.slice(index + op.length);
+  if (!/^[<>]/.test(op) || (left.trim() && !/[\p{L}\d}):%] *$/u.test(left))) return clause;
+  if (!left.trim() && !shorthand) return clause;
+  const numeric = /^ *[+−-]?\d+(?:\.\d+)?(?=$|[ %.,;:)])/u.test(right);
+  const named = /(?:\b[A-Za-z]{2,}|\d|\}\}) *$/.test(left) && /^ *[A-Za-z]{2,}\b/.test(right)
+    && (op.endsWith('=') || left.endsWith(' ') && right.startsWith(' '));
+  if (!numeric && !named) return clause;
+  return left + ({ '<': '＜', '>': '＞', '<=': '≤', '>=': '≥' })[op] + right;
+}
+
 function normalizeBullet(text) {
-  // trim() would also erase unsafe separators and format characters.
-  if (/[\v\f\u2028\u2029\ufeff]/.test(text)) return text;
-  const bullet = text.trim();
-  const prefix = bullet.startsWith('> ') ? '> ' : '';
-  const body = bullet.slice(prefix.length);
-  const operators = { '<': '＜', '>': '＞', '<=': '≤', '>=': '≥' };
-  return prefix + body.replace(/(?<![<>=])[<>]=?(?= *[+−-]?\d)/g, (op, index) =>
-    index === 0 && prefix && op.startsWith('>') ? op : operators[op]);
+  const bullet = text.replace(/^\p{Zs}+|\p{Zs}+$/gu, '');
+  // A sign before a number may be mechanical. Strip at most one list
+  // marker, on either side of the optional nesting prefix.
+  const marker = /^(?:- (?=(?:> )?(?:[A-Za-z]|\{\{|\*\*[A-Za-z]|__[A-Za-z]))|[*•] (?=(?:> )?[\p{L}\d{_*]))/u;
+  const outer = bullet.replace(marker, '');
+  const prefix = outer.startsWith('> ') ? '> ' : '';
+  let body = outer.slice(prefix.length);
+  if (prefix && outer === bullet) body = body.replace(marker, '');
+  body = body.replace(/^(\*\*|__)([A-Za-z]+(?: [A-Za-z]+)*)(?::\1|\1:)(?= \S|$)/, '$2:');
+  if (!(prefix && body.startsWith('>'))) {
+    let shorthand = true;
+    body = body.split(/(,|;| (?:or|and) )/i).map((part, i) => {
+      if (i % 2) return part;
+      const normalized = comparison(part, shorthand);
+      shorthand = normalized !== part && /[≤≥＜＞] *[+−-]?\d+(?:\.\d+)?(?: ft\.?| feet| %)? *$/.test(normalized);
+      return normalized;
+    }).join('');
+  }
+  return prefix + body;
 }
 
 function decodeSummary(value, map, sections) {
@@ -333,13 +360,17 @@ function decodeSummary(value, map, sections) {
     return { ...entry, bullets: entry.bullets.map((bullet, j) => {
       if (typeof bullet !== 'string') return bullet;
       const leftover = bullet.replace(/\[[^\[\]]*\]/g, token => map.has(token) ? '' : token);
-      const issue = /@[\w-]+\[/.test(bullet) ? 'placeholder syntax' : /\]\(/.test(bullet) ? 'Markdown' : 'unexpected';
-      if (issue !== 'unexpected' || /[\[\]{}]|\b[A-Z][A-Z_]*_\d+_[A-Z0-9_]+\b/i.test(leftover)) {
+      const issue = /[\p{Cc}\p{Bidi_Control}\u200b\u2028\u2029\ufeff]/u.test(bullet) ? 'control character'
+        : /@[\w-]+\[|\[\[/.test(bullet) ? 'executable command' : /\]\(|`/.test(bullet) ? 'Markdown' : undefined;
+      if (issue) throw new SummaryStructureError('unsafe', {
+        ...sectionContext(sections[i], entry, i), stage: issue === 'control character' ? 'bullets' : 'wire', issue, bullet: j + 1,
+      });
+      if (/[\[\]{}]|\b[A-Z][A-Z_]*_\d+_[A-Z0-9_]+\b/i.test(leftover)) {
         const source = sections[i];
         const index = /(?:\b[A-Z][A-Z_]*_|\{\{)(\d{1,9})(?:_|\}\})/i.exec(leftover);
         // Keep the established placeholder retry category for wire-format failures.
         throw new SummaryPlaceholderError(0, 0, 1, { ...sectionContext(source, entry, i), bullet: j + 1,
-          issue, placeholder: index ? Number(index[1]) : undefined, actualSection: i,
+          stage: 'wire', issue: 'unexpected', placeholder: index ? Number(index[1]) : undefined, actualSection: i,
           expected: source ? sourceSlots(source.text) : undefined, actual: entry.bullets.reduce((n, b) => n + wireSlots(b), 0) });
       }
       return normalizeBullet(bullet.replace(/\[[^\[\]]*\]/g, token => map.get(token)));
@@ -348,7 +379,37 @@ function decodeSummary(value, map, sections) {
   return validateSummary(decoded, sections, true);
 }
 
-export async function requestSummary(content, config, signal, attempt = 1, correctPlaceholders = false) {
+// A completed validation rejection is distinct from a transport interruption.
+// Only these bounded fields can enter a corrective system instruction.
+export function retryPlan(error, maxDelay) {
+  if (!(error instanceof ProviderError)) return;
+  if (error.category === 'rate' && error.status === 429 && error.retryAfter <= maxDelay) return { delay: error.retryAfter };
+  const { stage, issue } = error.context;
+  if (!(error.observedStatus >= 200 && error.observedStatus < 300) || !stage) return;
+  if (error.category === 'structure') {
+    if (error.subreason === 'unsafe') {
+      if (!['Markdown', 'angle syntax'].includes(issue)) return;
+    } else if (!['sectionsShape', 'sectionCount', 'sectionShape', 'sectionId', 'sectionRole', 'bulletList', 'bulletText',
+      'emptySection', 'empty', 'bulletLimit', 'originalBullets', 'flavorSection', 'titleRequired', 'choiceGroup'].includes(error.subreason)
+      || issue === 'malformed Unicode') return;
+  } else if (error.category !== 'placeholders' || issue === 'executable command') return;
+  return { delay: 0, correction: correctionFrom(error) };
+}
+
+export function correctionFrom(error) {
+  const { stage, issue, section, bullet } = cleanContext(error.context);
+  return { stage, rule: known(details, error.subreason) ? error.subreason : 'placeholders', issue, section, bullet };
+}
+
+function correctionHint(correction, sections) {
+  if (!correction) return '';
+  // Refer to the source context by index. Never echo labels or rejected text.
+  const slots = sections.map(({ id, text }) => ({ id, slots: [...text.matchAll(/\{\{(\d+)\}\}/g)].map(match => Number(match[1])) }));
+  return '\n\nCorrect this validation error: ' + JSON.stringify(correctionFrom({ context: correction, subreason: correction.rule }))
+    + '. Return the complete card using plain text. Keep original and flavor bullets empty. For other roles copy each indicated context ID exactly once in its source section, preserving document link order. Zero-based context indices by section: ' + JSON.stringify(slots);
+}
+
+export async function requestSummary(content, config, signal, attempt = 1, correction) {
   const started = performance.now();
   let status, failure, sentAt, diagnosticSource, modelValue, interruption = 'unexpected';
   const timeout = AbortSignal.timeout(Math.round(timeoutSeconds(config?.requestTimeout) * 1000));
@@ -361,14 +422,13 @@ export async function requestSummary(content, config, signal, attempt = 1, corre
     if (!Array.isArray(content?.sections) || !content.sections.length) throw new ProviderError('structure', undefined, 0, undefined, 'input');
     const { sections, context, map } = transport(content);
     if (config.failureDiagnostics === true) diagnosticSource = content.sections;
-    const correction = correctPlaceholders ? '\n\nCorrect placeholder mistakes. Keep original and flavor bullets empty. For other roles return each listed token exactly once in its source section, preserving document link order: ' + JSON.stringify(content.sections.map(({ id, text }) => ({ id, tokens: [...text.matchAll(/\{\{(\d+)\}\}/g)].map(match => context[Number(match[1])].id) }))) : '';
     const options = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
       body: JSON.stringify({
         model,
         ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
-        messages: [{ role: 'system', content: effectiveSummaryPrompt(summaryPrompt) + correction }, { role: 'user', content: JSON.stringify({ sections, context }) }],
+        messages: [{ role: 'system', content: effectiveSummaryPrompt(summaryPrompt) + correctionHint(correction, content.sections) }, { role: 'user', content: JSON.stringify({ sections, context }) }],
         max_tokens: 8192,
         stream: false,
       }),
@@ -378,6 +438,7 @@ export async function requestSummary(content, config, signal, attempt = 1, corre
       cache: 'no-store',
       referrerPolicy: 'no-referrer',
     };
+    config.onAttempt?.();
     sentAt = performance.now();
     interruption = undefined; // A fetch rejection has no response to inspect.
     const response = await fetch(url, options);
@@ -409,8 +470,9 @@ export async function requestSummary(content, config, signal, attempt = 1, corre
     try {
       return decodeSummary(modelValue, map, content.sections);
     } catch (error) {
-      if (error instanceof SummaryPlaceholderError) throw new ProviderError('placeholders', undefined, 0, error.counts, undefined, error.context);
-      throw new ProviderError('structure', undefined, 0, undefined, error instanceof SummaryStructureError ? error.detail : 'unexpected', error.context);
+      if (error instanceof SummaryPlaceholderError) throw new ProviderError('placeholders', undefined, 0, error.counts, undefined, { stage: 'slots', ...error.context });
+      throw new ProviderError('structure', undefined, 0, undefined, error instanceof SummaryStructureError ? error.detail : 'unexpected',
+        { stage: error.context?.bullet ? 'bullets' : 'sections', ...error.context });
     }
   } catch (error) {
     failure = signal?.aborted ? new ProviderError('cancelled') : timeout.aborted ? new ProviderError('timeout')

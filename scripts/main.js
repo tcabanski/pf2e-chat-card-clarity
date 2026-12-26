@@ -122,7 +122,7 @@ Hooks.once('init', () => {
     type: String, default: '', choices: effortChoices, onChange: safely(onDesignationChange)
   });
   register('requestTimeout', { name: 'Request timeout (seconds)', hint: 'Time limit per provider attempt (5–180 seconds).', type: Number, default: 60, range: { min: 5, max: 180, step: 1 } });
-  register('retryOnce', { name: 'Retry new spell requests once', hint: 'Allow one short rate-limit retry or a corrective retry for missing spell controls. Corrective retries may incur extra charges.', type: Boolean, default: true });
+  register('retryOnce', { name: 'Retry spell requests once', hint: 'Allow one extra paid attempt for a short rate limit or correctable reply error. Applies to new casts, card requests and bulk jobs.', type: Boolean, default: true });
   register('failureDiagnostics', { config: false, name: 'Detailed failure reports', type: Boolean, default: false,
     onChange: safely(enabled => {
       if (enabled) return;

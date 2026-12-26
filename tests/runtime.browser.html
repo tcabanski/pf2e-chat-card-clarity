@@ -300,6 +300,10 @@ try {
 
   win = await open('limits');
   assert(!isDesignatedGM() && ctl(win, 'save').textContent === 'Save limits' && !ctl(win, 'test'), 'limits open before opt-in, without a test action');
+  const retry = field(win, 'retryOnce');
+  retry.focus();
+  assert(retry.type === 'checkbox' && document.activeElement === retry && retry.labels.length === 1 &&
+    document.getElementById(retry.getAttribute('aria-describedby')).textContent.includes('one extra paid attempt'), 'native retry checkbox explains the shared charge');
   const diagnostics = field(win, 'failureDiagnostics');
   assert(diagnostics.type === 'checkbox' && !diagnostics.checked && diagnostics.labels.length === 1 &&
     win.form.querySelector(`#${diagnostics.getAttribute('aria-describedby')}`).textContent.includes('New failures only'), 'diagnostics are labeled, described and off by default');
@@ -451,7 +455,7 @@ try {
   }
   collapsed.prepend(first, second);
   await until(() => marked(first) && marked(second));
-  assert(calls === 1 && marked(first) === conciseText && marked(second) === conciseText, 'both creation orders, one hash request; pinning identical style does not cancel');
+  assert(calls === 1 && marked(first) === conciseText && marked(second) === conciseText, 'initially CSS-collapsed casts in both creation orders share one request; pinning identical style does not cancel');
   settings.summaryPromptOverride = ''; onSummaryPromptChange();
   assert(marked(first) === conciseText, 'following identical default does not clear rendered summary');
   settings.autoWorldLibrary = false;
@@ -798,7 +802,7 @@ try {
       const missing = new Set(data.context.slice(0, 29).map(c => c.id));
       for (const section of result.sections) section.bullets = section.bullets.map(b => b.replace(/\[[^\]]+\]/g, token => missing.has(token) ? '' : token));
     } else {
-      const expected = data.sections.map(({ id, text }) => ({ id, tokens: data.context.map(c => c.id).filter(token => text.includes(token)) }));
+      const expected = data.sections.map(({ id, text }) => ({ id, slots: data.context.flatMap((c, index) => text.includes(c.id) ? [index] : []) }));
       assert(body.messages[0].content.endsWith(JSON.stringify(expected)), 'corrective retry lists expected source tokens by section');
       for (const section of result.sections) {
         const tokens = section.bullets[0].match(/\[[^\]]+\]/g) ?? [];
@@ -871,12 +875,56 @@ try {
   assert(attempts === 1, 'disabled retry stops after first attempt');
   settings.retryOnce = true;
   attempts = 0;
-  globalThis.fetch = async () => { attempts++; return new Response('', { status: 503 }); };
+  globalThis.fetch = async () => { attempts++; return reply({ sections: [] }); };
   const staleRetry = cast('Stale retry');
   await until(() => attempts === 1);
   staleRetry.message.isContentVisible = false;
   await new Promise(resolve => setTimeout(resolve, 320));
   assert(attempts === 1 && !warnings.some(w => w.includes('Stale retry')), 'hidden cast during backoff never retries or warns');
+
+  let collapsedRetryCalls = 0;
+  globalThis.fetch = async () => { collapsedRetryCalls++; return reply({ sections: [] }); };
+  const { root: collapsedRetryRoot } = cast('CSS-collapsed retry');
+  await until(() => collapsedRetryCalls === 1);
+  collapsedRetryRoot.style.display = 'none';
+  // Wait for the live operation to settle so a missing CSS gate exposes a second call.
+  await until(() => collapsedRetryRoot.querySelector('.psh-reprocess')?.disabled === false);
+  assert(collapsedRetryCalls === 1, 'CSS collapse during validation retry backoff blocks the second request');
+  collapsedRetryRoot.remove();
+
+  settings.retryOnce = true;
+  const fallback = msg('restore-section', 'Attempt @Check[will]{Will} to <em>resist</em>.</p><p>You can then move a distance of ten feet.');
+  const recoveredRoot = makeCard('Attempt <a data-pf2-check="will">Will</a> to <em>resist</em>.</p><p>You can then move a distance of ten feet.');
+  const native = recoveredRoot.querySelector('[data-pf2-check]'), parent = native.parentNode;
+  const emphasis = parent.querySelector('em');
+  parent.dataset.authored = 'yes';
+  let activations = 0, paragraphClicks = 0, recoveryCalls = 0;
+  parent.addEventListener('click', () => paragraphClicks++);
+  native.addEventListener('click', () => activations++);
+  globalThis.fetch = async (_, options) => {
+    recoveryCalls++;
+    return reply({ sections: [
+      { id: 0, role: 'mechanics', bullets: ['**Resist** ' + requestData(options).context[0].id] },
+      { id: 1, role: 'mechanics', bullets: ['Move 10 feet.'] }
+    ] });
+  };
+  onCreateMessage(fallback); onRenderMessage(fallback, recoveredRoot);
+  await until(() => marked(recoveredRoot) === 'Move 10 feet.');
+  const savedPartial = await spellContent(fallback.item);
+  const partialSummary = await cache.get(savedPartial.hash, savedPartial.sections);
+  const restored = recoveredRoot.querySelector('.psh-summary-toggle');
+  assert(recoveryCalls === 1 && recoveredRoot.querySelector('.psh-summary p') === parent && parent.dataset.authored === 'yes' && emphasis && parent.contains(emphasis) && parent.contains(native), 'one request preserves the native check in the original section');
+  native.click(); restored.focus(); restored.click(); native.click();
+  assert(native.parentNode === parent && paragraphClicks === 2 && activations === 2 && document.activeElement === restored, 'Show original restores the same node, listener and toggle focus');
+  restored.click();
+
+  const split = msg('split-live', 'Attempt @Check[will]{Will} to resist now.</p><p>Then move.');
+  const splitRoot = makeCard('Attempt <a data-pf2-check="will">Will</a></p><p>to resist now. Then move.');
+  const splitContent = await spellContent(split.item);
+  onCreateMessage(split); onRenderMessage(split, splitRoot);
+  await until(() => recoveryCalls === 2 && !splitRoot.querySelector('.psh-reprocess').disabled);
+  assert(!marked(splitRoot) && await cache.get(splitContent.hash, splitContent.sections) === null,
+    'identical flattened text with different live boundaries cannot persist a partial');
 
   // A single visible history card can explicitly refresh even with auto-request off.
   settings.autoWorldLibrary = false;
@@ -962,12 +1010,13 @@ try {
   assert(manualCalls === 2 && originalCardHTML(manualRoot) === safeHTML && JSON.stringify(await cache.get(manualContent.hash, manualContent.sections)) === safeCache, 'manual provider failure never retries or replaces safe cache/display');
   const put = cache.put;
   cache.put = async () => { throw new Error('private cache failure'); };
-  replyMode = 'original';
+  replyMode = 'summary';
   try {
     reprocess.click();
     await until(() => !reprocess.disabled);
     assert(manualCalls === 3 && originalCardHTML(manualRoot) === safeHTML && JSON.stringify(await cache.get(manualContent.hash, manualContent.sections)) === safeCache, 'manual write failure restores prior safe display/cache');
   } finally { cache.put = put; }
+  replyMode = 'original';
   let resolveConfirm;
   answer = new Promise(resolve => { resolveConfirm = resolve; });
   reprocess.click();
@@ -1011,7 +1060,7 @@ try {
   staleButton.click();
   await until(() => !staleButton.disabled);
   assert(staleButton.textContent === 'Reprocess spell', 'retaining original restores normal action');
-  assert(manualCalls === 5 && manualBodies[4].model === 'synthetic/second' && manualBodies[4].reasoning_effort === 'medium' && (await cache.get(otherModel.hash, otherModel.sections))?.original && !marked(manualRoot), 'original result safely replaces only selected model/effort cache');
+  assert(manualCalls === 5 && manualBodies[4].model === 'synthetic/second' && manualBodies[4].reasoning_effort === 'medium' && JSON.stringify(await cache.get(otherModel.hash, otherModel.sections)) === safeCache && marked(manualRoot), 'whole original retains good cache and display');
   const outcomes = manualLogs.filter(([label]) => label === 'PF2e Chat Card Clarity outcome').map(([, data]) => data);
   for (const status of ['displayed', 'provider-structure-failure', 'cache-failure', 'stale', 'model-original']) assert(outcomes.some(data => data.status === status && data.cache === 'refresh'), `manual diagnostic ${status}`);
   assert(outcomes.some(data => data.spell === 'Barrier' && data.model === 'synthetic' && data.reasoningEffort === 'high') && !/private.invalid|private-path|private error|private cache|designated as allies|<b>/.test(JSON.stringify(manualLogs)), 'final diagnostics sanitized and no private source or errors');
@@ -1044,11 +1093,17 @@ try {
   assert((await processCompendium()).skipped === 1 && manualCalls === 5, 'bulk reuses matching model/effort cache');
   settings.reasoningEffort = 'max'; registered.get('reasoningEffort').onChange();
   const bulkContent = await spellContent(manualMessage.item);
-  assert((await processCompendium()).skipped === 1 && manualCalls === 5 && (await cache.get(bulkContent.hash, bulkContent.sections))?.original, 'bulk keeps cached result after effort change');
-  assert((await processCompendium({ force: true })).completed === 1 && manualCalls === 6 && manualBodies[5].reasoning_effort === 'max', 'force run uses saved effort');
+  assert((await processCompendium()).skipped === 1 && manualCalls === 5 && JSON.stringify(await cache.get(bulkContent.hash, bulkContent.sections)) === safeCache, 'bulk keeps cached result after effort change');
+  assert((await processCompendium({ force: true })).skipped === 1 && JSON.stringify(await cache.get(bulkContent.hash, bulkContent.sections)) === safeCache && manualCalls === 6 && manualBodies[5].reasoning_effort === 'max', 'force run uses saved effort');
   onRenderMessage(manualMessage, manualRoot);
   await until(() => manualRoot.querySelector('.psh-reprocess')?.disabled === false);
   const beforeBulletChecks = globalThis.fetch;
+  globalThis.fetch = async () => reply({ sections: [{ id: 0, role: 'mechanics', bullets: ['**Barrier**'] }] });
+  const retainButton = manualRoot.querySelector('.psh-reprocess');
+  retainButton.click();
+  await until(() => !retainButton.disabled);
+  assert(marked(manualRoot) && JSON.stringify(await cache.get(bulkContent.hash, bulkContent.sections)) === safeCache,
+    'single-section presentation recovery retains a prior usable summary');
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { liveReport = text; } } });
   try {
     for (const [bullet, issue] of [['private\ud800', 'malformed Unicode'], ['private'.repeat(300), 'too long'], ['   ', 'blank']]) {
@@ -1207,6 +1262,36 @@ try {
   assert([slowRoot, sameRoot, resetLiveRoot].every(root => action(root).disabled && action(root).textContent === 'Summarizing spell…'), 'existing matching cards show summarizing after explicit cache clear');
   releaseReset();
   await until(() => !action(resetLiveRoot).disabled && !action(sameRoot).disabled);
+  // Drive both retry orders through the existing native history action.
+  settings.retryOnce = true;
+  answer = true;
+  await cache.put(savedPartial.hash, savedPartial.sections, partialSummary);
+  game.messages.set(fallback.id, fallback);
+  onRenderMessage(fallback, recoveredRoot, true);
+  await until(() => !action(recoveredRoot).disabled);
+  const retained = JSON.stringify(await cache.get(savedPartial.hash, savedPartial.sections));
+  const reject = () => reply({ sections: [] }), rate = () => new Response('', { status: 429 });
+  for (const replies of [[reject, rate], [rate, reject]]) {
+    let count = 0;
+    globalThis.fetch = async () => replies[count++]();
+    action(recoveredRoot).click();
+    await until(() => !action(recoveredRoot).disabled);
+    assert(count === 2 && action(recoveredRoot).textContent === 'Retry summary' &&
+      JSON.stringify(await cache.get(savedPartial.hash, savedPartial.sections)) === retained &&
+      marked(recoveredRoot) === 'Move 10 feet.', 'two attempts share one budget and failures preserve the last good card');
+    assert(recoveredRoot.querySelector('[data-copy-failures]') && recoveredRoot.scrollWidth <= recoveredRoot.clientWidth, 'narrow failure controls wrap');
+  }
+  let manualRetries = 0;
+  globalThis.fetch = async (_, options) => {
+    if (++manualRetries === 1) return reject();
+    const result = structured(requestData(options).sections);
+    result.sections[1].bullets = ['Move 10 ft.'];
+    return reply(result);
+  };
+  action(recoveredRoot).click();
+  await until(() => !action(recoveredRoot).disabled);
+  assert(manualRetries === 2 && action(recoveredRoot).textContent === 'Reprocess spell' && document.activeElement === action(recoveredRoot)
+    && !recoveredRoot.querySelector('[data-copy-failures]') && recoveredRoot.querySelector('.psh-summary').contains(native), 'confirmed correction recovers with focus and native controls');
   document.getElementById('result').textContent = 'PASS';
 } catch (error) {
   document.getElementById('result').textContent = `FAIL: ${error.stack}`;

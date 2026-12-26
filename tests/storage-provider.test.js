@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { effectiveSummaryPrompt } from '../scripts/summary.js';
-import { requestSummary, validateProviderConfig, ProviderAuthError, ProviderError, safeReason, timeoutSeconds, REASONING_EFFORTS, failureReceipt, failureReason, failureStructure, legacyFailureReason } from '../scripts/provider.js';
+import { requestSummary, retryPlan, validateProviderConfig, ProviderAuthError, ProviderError, safeReason, timeoutSeconds, REASONING_EFFORTS, failureReceipt, failureReason, failureStructure, legacyFailureReason } from '../scripts/provider.js';
 
 const sections = [
   { id: 0, kind: 'common', title: '', text: 'Use {{0}}.' },
@@ -133,7 +133,7 @@ test('provider sends only safe sections and context with effective prompt, valid
   assert.deepEqual(await requestSummary(content, config), value);
   for (const token of ['[LINK_1_SHIELD]', '[LINK_0_SHIELD]', '{{0}}', '[LINK_0_FORCE_BARRAGE', 'LINK_0_FORCE_BARRAGE', '[LINK_9_INVENTED]', '[LINK_0_FORCE_BARRAGE](url)', '@UUID[LINK_0_FORCE_BARRAGE]', '[LINK_0_FORCE_BARRAGE] [LINK_0_FORCE_BARRAGE]', '']) {
     result = { sections: [{ id: 0, role: 'mechanics', bullets: [`Use ${token}.`] }, wire.sections[1]] };
-    await assert.rejects(requestSummary(content, config), error => error.category === 'placeholders');
+    await assert.rejects(requestSummary(content, config), error => error.category === (token.includes('](') || token.startsWith('@') ? 'structure' : 'placeholders'));
   }
   assert.equal(fetch.mock.callCount(), 11);
 });
@@ -155,25 +155,27 @@ test('semantic transport reverses only within a section and keeps source IDs pri
 test('29 missing semantic tokens report counts only and permit one corrected result', async t => {
   const context = Array.from({ length: 29 }, (_, i) => ({ id: `{{${i}}}`, type: 'UUID', label: `Rule ${i}` }));
   const sections = [{ id: 0, kind: 'common', title: '', text: context.map(c => c.id).join(' ') }];
-  let calls = 0;
+  let calls = 0, plan;
   t.mock.method(globalThis, 'fetch', async (_, options) => {
     const { messages, reasoning_effort } = JSON.parse(options.body);
     assert.equal(reasoning_effort, 'high');
     const data = JSON.parse(messages[1].content);
     if (++calls === 1) return response(JSON.stringify({ sections: [{ id: 0, role: 'mechanics', bullets: ['Private model prose.'] }] }));
-    assert(messages[0].content.endsWith(JSON.stringify([{ id: 0, tokens: data.context.map(c => c.id) }])));
+    assert(messages[0].content.endsWith(JSON.stringify([{ id: 0, slots: data.context.map((_, index) => index) }])));
     assert.match(messages[0].content, /Keep original and flavor bullets empty.*preserving document link order/);
-    assert(!messages[0].content.includes('Private model prose.'));
+    assert.doesNotMatch(messages[0].content, /Private model prose|LINK_0_RULE/);
+    assert.match(messages[0].content, /"issue":"missing","section":0/);
     return response(JSON.stringify({ sections: [{ id: 0, role: 'mechanics', bullets: [data.sections[0].text] }] }));
   });
   const settings = { ...config, reasoningEffort: 'high' };
   await assert.rejects(requestSummary({ sections, context }, settings), error => {
+    plan = retryPlan(error, 2000);
     assert.deepEqual(error.counts, { missing: 29, duplicate: 0, unexpected: 0 });
     assert.doesNotMatch(error.message, /Private model prose/);
     return error.category === 'placeholders';
   });
   assert.equal(calls, 1, 'provider never retries on its own');
-  assert.deepEqual(await requestSummary({ sections, context }, settings, undefined, 2, true), { sections: [{ id: 0, role: 'mechanics', bullets: [sections[0].text] }] });
+  assert.deepEqual(await requestSummary({ sections, context }, settings, undefined, 2, plan.correction), { sections: [{ id: 0, role: 'mechanics', bullets: [sections[0].text] }] });
 });
 
 test('provider rejects malformed, ungrounded, redirected, oversized and failed responses without leaking details', async t => {
@@ -299,7 +301,7 @@ test('bullet diagnostics survive safe receipt and copy formatting without model 
   t.mock.method(globalThis, 'fetch', async () => response(JSON.stringify({ sections: [
     wire.sections[0], { ...wire.sections[1], bullets: ['Safe', bullet] },
   ] })));
-  for (const [text, issue] of [['private\ud800', 'malformed Unicode'], ['private' + 'x'.repeat(2042), 'too long'], [' \t ', 'blank']]) {
+  for (const [text, issue] of [['private\ud800', 'malformed Unicode'], ['private' + 'x'.repeat(2042), 'too long'], [' \t ', 'control character']]) {
     bullet = text;
     await assert.rejects(requestSummary(content, { ...config, failureDiagnostics: true }), error => {
       const receipt = JSON.parse(JSON.stringify(failureReceipt(error, 'cache', undefined, true)));
@@ -335,8 +337,13 @@ test('unidentified placeholder syntax reports the bullet once without invented c
   ] })));
   for (bullet of ['@Damage[1d6[fire]]', '[LINK_PRIVATE]']) {
     await assert.rejects(requestSummary(content, config), error => {
+      if (bullet.startsWith('@')) {
+        assert.equal(error.category, 'structure');
+        assert.match(safeReason(error), /bullet 2: executable command/);
+        return true;
+      }
       assert.equal(error.category, 'placeholders');
-      assert.match(safeReason(error), /^HTTP 200: Invalid model placeholders\. Check model and prompt settings\. \[validation; section 1 \(Failure\) \[kind outcome, role outcome\]; bullet 2: placeholder syntax\] \(\d+ ms\)$/);
+      assert.match(safeReason(error), /^HTTP 200: Invalid model placeholders\. Check model and prompt settings\. \[validation \(wire\); section 1 \(Failure\) \[kind outcome, role outcome\]; bullet 2: (?:placeholder syntax|executable command)\] \(\d+ ms\)$/);
       return true;
     });
   }
@@ -430,4 +437,76 @@ test('provider cancels and times out without exposing abort reasons', async t =>
     // Second request tests caller abort, not the first request's local timeout.
     AbortSignal.timeout.mock.mockImplementation(() => new AbortController().signal);
   }
+});
+
+test('fresh labels, lists and independent signed bounds preserve nesting, case and wire slots', async t => {
+  const bullets = ['  - **Damage:** [LINK_0_FORCE_BARRAGE]  ', '> • Level <= target Level', '* > HP > -5', 'Rank >=DC', '3 < Level', '2 rounds'];
+  t.mock.method(globalThis, 'fetch', async () => response(JSON.stringify({ sections: [{ ...wire.sections[0], bullets }, wire.sections[1]] })));
+  assert.deepEqual((await requestSummary(content, config)).sections[0].bullets,
+    ['Damage: {{0}}', '> Level ≤ target Level', '> HP ＞ -5', 'Rank ≥DC', '3 ＜ Level', '2 rounds']);
+  for (const bad of ['\nRule', 'Rule\t', 'Rule\r', '2 < Level < 5', 'A < B > C', 'HP <> 2', 'HP > > 4', '<script>5', '> > 2', '- - ', '**Damage:**\u2028']) {
+    bullets[1] = bad;
+    await assert.rejects(requestSummary(content, config), bad);
+  }
+});
+
+test('one isolated presentation failure restores only its source after whole-card checks', async t => {
+  let first = ['**Rule** [LINK_0_FORCE_BARRAGE]'], second = wire.sections[1].bullets;
+  const fetch = t.mock.method(globalThis, 'fetch', async () => response(JSON.stringify({ sections: [
+    { ...wire.sections[0], bullets: first }, { ...wire.sections[1], bullets: second }
+  ] })));
+  assert.deepEqual(await requestSummary(content, config), { sections: [{ id: 0, role: 'original', bullets: [] }, value.sections[1]] });
+  assert.equal(fetch.mock.callCount(), 1);
+  for (const bad of ['**Rule**', '**Rule** [LINK_1_SHIELD]', '**Rule** [LINK_0_FORCE_BARRAGE] [LINK_0_FORCE_BARRAGE]',
+    '**Rule** [LINK_0_FORCE_BARRAGE](url)', '**Rule** @UUID[LINK_0_FORCE_BARRAGE]', '**Rule** [LINK_0_FORCE_BARRAGE] <i>',
+    '**Rule** [LINK_0_FORCE_BARRAGE]\n', '**Rule** [LINK_0_FORCE_BARRAGE] {{9}}']) {
+    first = [bad];
+    await assert.rejects(requestSummary(content, config), bad);
+  }
+  first = ['**Rule** [LINK_0_FORCE_BARRAGE]'];
+  for (second of [['**Other** [LINK_1_SHIELD]'], ['missing'], ['<img> [LINK_1_SHIELD]'], ['> [LINK_1_SHIELD]']]) {
+    await assert.rejects(requestSummary(content, config));
+  }
+});
+
+test('validation receipts and corrective hints use known stages and safe ordinals only', async t => {
+  let rows;
+  const prompts = [];
+  t.mock.method(globalThis, 'fetch', async (_, options) => {
+    prompts.push(JSON.parse(options.body).messages[0].content);
+    return response(JSON.stringify({ sections: rows }));
+  });
+  const [a, b] = wire.sections;
+  const change = (...bullets) => [{ ...a, bullets }, b];
+  for (const [entries, stage, issue, section, bullet, correctable] of [
+    [change('[LINK_0_PRIVATE]'), 'wire', 'unexpected', 0, 1, true],
+    [change('@UUID[LINK_0_FORCE_BARRAGE]'), 'wire', 'executable command', 0, 1, false],
+    [change('[LINK_0_FORCE_BARRAGE](PRIVATE)'), 'wire', 'Markdown', 0, 1, true],
+    [change(...a.bullets, ...a.bullets), 'slots', 'duplicate', 0, 2, true],
+    [change('PRIVATE'), 'slots', 'missing', 0, undefined, true],
+    [[{ ...a, bullets: b.bullets }, { ...b, bullets: a.bullets }], 'slots', 'wrong section', 0, 1, true],
+    [[b, a], 'sections', 'out of order', 0, undefined, true],
+    [[a, { ...b, id: 0 }], 'sections', 'duplicate ID', 1, undefined, true],
+    [change(...a.bullets, 'Level < DC < 20'), 'bullets', 'angle syntax', 0, 2, true],
+    [change(...a.bullets, '<b>PRIVATE</b>'), 'bullets', 'markup', 0, 2, false],
+    [change(...a.bullets, 'PRIVATE\u200b'), 'bullets', 'control character', 0, 2, false],
+  ]) {
+    rows = entries;
+    for (const failureDiagnostics of [false, true]) {
+      await assert.rejects(requestSummary(content, { ...config, failureDiagnostics }), error => {
+        const receipt = failureReceipt(error, 'cache', undefined, true);
+        const plan = retryPlan(error, 2000);
+        assert.equal(receipt.observedStatus, 200);
+        assert.equal(Boolean(plan), correctable);
+        for (const metadata of [receipt.context, ...(plan ? [plan.correction] : [])]) {
+          assert.deepEqual([metadata.stage, metadata.issue, metadata.section, metadata.bullet], [stage, issue, section, bullet]);
+        }
+        assert.doesNotMatch(JSON.stringify([receipt, plan]), /PRIVATE|FORCE_BARRAGE|synthetic-secret|Use short/);
+        receipt.context.stage = 'PRIVATE';
+        assert.doesNotMatch(failureReason(receipt), /PRIVATE/);
+        return true;
+      });
+    }
+  }
+  assert.equal(new Set(prompts).size, 1);
 });

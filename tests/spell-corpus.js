@@ -31,7 +31,7 @@ export const spells = [
       ['choice', '[ACTION_GLYPH_2_D]', '(somatic, verbal); light twice'], ['choice', '[ACTION_GLYPH_3_T]', 'Light three times']],
     [['details:first-of-type li a', 'Will'], ['summary .action-glyph', 'A'], ['summary .action-glyph', 'T']]],
   ['Blur', '<p>Gain @UUID[Item.Mist]{Concealment} for one round.</p>',
-    [['mechanics', ' \t[LINK_0_CONCEALMENT] for 1 round\u00a0 ']], [['li', 'Concealment for 1 round']]],
+    [['mechanics', ' \u2002[LINK_0_CONCEALMENT] for 1 round\u00a0 ']], [['li', 'Concealment for 1 round']]],
   ['Call Spirit', '<p>Call a spirit within 30 feet unless warded. Attempt @Check[will]{Will}.</p>' +
     '<p><b>Success</b> Remain calm.</p><p><b>Failure</b> Flee for one round.</p>',
     [['mechanics', '  Call spirit within 30 ft.  ', '  > Unless warded ', 'Save: [CHECK_0_WILL]'],

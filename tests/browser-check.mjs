@@ -51,12 +51,24 @@ try {
       await delay(50);
     }
     assert.equal(result, 'PASS', `${fixture}: ${result}`);
-    if (fixture === 'corpus.browser.html') {
-      const evaluate = async expression => (await command('Runtime.evaluate', { expression, returnByValue: true }, sessionId)).result.value;
-      const key = async (key, windowsVirtualKeyCode, text) => {
-        await command('Input.dispatchKeyEvent', { type: 'keyDown', key, windowsVirtualKeyCode, text }, sessionId);
-        await command('Input.dispatchKeyEvent', { type: 'keyUp', key, windowsVirtualKeyCode }, sessionId);
-      };
+    const evaluate = async expression => (await command('Runtime.evaluate', { expression, returnByValue: true }, sessionId)).result.value;
+    const key = async (key, windowsVirtualKeyCode, text) => {
+      await command('Input.dispatchKeyEvent', { type: 'keyDown', key, windowsVirtualKeyCode, text }, sessionId);
+      await command('Input.dispatchKeyEvent', { type: 'keyUp', key, windowsVirtualKeyCode }, sessionId);
+    };
+    if (fixture === 'runtime.browser.html') {
+      await command('Emulation.setDeviceMetricsOverride', { width: 320, height: 700, deviceScaleFactor: 1, mobile: false }, sessionId);
+      assert.ok(await evaluate(`(() => {
+        const card = document.activeElement.closest('article');
+        if (!card || card.scrollWidth > card.clientWidth) return false;
+        card.querySelector('.psh-summary-toggle').focus();
+        return document.activeElement.textContent === 'Show original';
+      })()`));
+      await key('Enter', 13, '\r');
+      assert.equal(await evaluate('document.activeElement.textContent'), 'Show summary');
+      await key(' ', 32, ' ');
+      assert.equal(await evaluate('document.activeElement.textContent'), 'Show original');
+    } else if (fixture === 'corpus.browser.html') {
       for (const width of [320, 390]) {
         await command('Emulation.setDeviceMetricsOverride', { width, height: 700, deviceScaleFactor: 1, mobile: false }, sessionId);
         assert.equal(await evaluate(`(() => {

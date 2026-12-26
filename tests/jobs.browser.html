@@ -52,7 +52,7 @@ globalThis.fetch = async (url, options) => {
     calls++;
     const input = JSON.parse(JSON.parse(options.body).messages[1].content);
     assert(input.sections.length && !options.body.includes('Private synthetic note'), 'synthetic provider receives only mechanics');
-    if (controlled) return controlled(input);
+    if (controlled) return controlled(input, JSON.parse(options.body).messages[0].content);
     if (paidGate) await paidGate;
     if (auth) return new Response('private error text', { status: 401 });
     if (failNetwork) throw new TypeError('private network detail');
@@ -381,6 +381,41 @@ try {
     Date.now = now; controlled = undefined;
     IDBDatabase.prototype.transaction = originalTransaction;
   }
+  Object.assign(settings, { rpm: 0, concurrency: 1, retryOnce: true });
+  const sample = { id: 'correct', pack, type: 'spell', system: { description: { value: '' } } };
+  documents.clear(); documents.set(sample.id, sample);
+  index.splice(0, index.length, { _id: sample.id });
+  const rejectedReply = () => Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
+    sections: [{ id: 0, role: 'mechanics', bullets: ['Rejected private wording'] }]
+  }) } }], usage: { prompt_tokens: 7, completion_tokens: 3 } });
+  for (const mode of ['correct', 'disabled', 'tokens', 'pause', 'cancel', 'settings', 'source', 'rate first', 'rate last']) {
+    sample.system.description.value = '<p>Attempt @Check[will]{Will} for ' + mode + '.</p>';
+    settings.retryOnce = mode !== 'disabled';
+    settings.maxTokens = mode === 'tokens' ? 10 : 0;
+    const prompts = [];
+    controlled = (_, prompt) => {
+      prompts.push(prompt);
+      if (mode === 'rate first' && prompts.length === 1 || mode === 'rate last' && prompts.length === 2) return new Response('', { status: 429 });
+      return prompts.length === 1 || mode === 'rate first' ? rejectedReply() : reply();
+    };
+    const job = await submit(await scan());
+    if (['pause', 'cancel', 'settings', 'source'].includes(mode)) {
+      await until(async () => (await get(job.id)).waiting);
+      if (mode === 'settings') settings.model += '-changed';
+      else if (mode === 'source') sample.system.description.value += '<p>Changed.</p>';
+      else await action(job.id, mode);
+    }
+    const target = mode === 'correct' ? 'completed' : ['tokens', 'pause', 'settings'].includes(mode) ? 'paused' : mode === 'cancel' ? 'cancelled' : 'failed';
+    const result = await state(job.id, target);
+    const expected = mode === 'correct' || mode.startsWith('rate') ? 2 : 1;
+    assert(prompts.length === expected && result.attempts === expected, mode + ' dispatch count');
+    if (mode === 'correct') {
+      assert(result.inputTokens === 17 && result.outputTokens === 8 && Math.abs(result.cost - 0.000033) < 1e-12 && !result.failed, 'aggregate usage includes rejected HTTP 200');
+      assert(prompts[1].includes('"issue":"missing"') && !/Rejected private|CHECK_0_WILL/.test(prompts[1]), 'targeted correction excludes failed output and source labels');
+    } else assert(result.inputTokens === 7 && result.outputTokens === 3, mode + ' accounts only the rejected completion');
+    if (mode === 'pause') await assertRejects(() => action(job.id, 'resume'), /Retry failures/);
+  }
+  controlled = undefined;
   const ritualId = 'metadata-check';
   const ritual = { id: ritualId, pack, type: 'spell', system: { description: { value: '<p>One creature moves 15 feet.</p>' }, ritual: {} } };
   documents.clear(); documents.set(ritualId, ritual);

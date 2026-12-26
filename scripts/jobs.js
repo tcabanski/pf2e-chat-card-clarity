@@ -1,8 +1,8 @@
 import { ID, CONCURRENCY, concurrency, cache, localConfig, isDesignatedGM, beginLocalBatch, endLocalBatch, failureDiagnosticsEnabled, libraryMaintenanceActive } from './runtime.js';
 import { LibraryError, summaryVersion } from './storage.js';
 import { isRitual, rawDescriptionHash, spellContent } from './content.js';
-import { requestSummary, validateProviderConfig, ProviderError, failureReceipt, failureReason, sanitizeFailure, legacyFailureReason } from './provider.js';
-import { validateSummary } from './summary.js';
+import { requestSummary, retryPlan, correctionFrom, validateProviderConfig, ProviderError, failureReceipt, failureReason, sanitizeFailure, legacyFailureReason } from './provider.js';
+import { originalOnly, validateSummary } from './summary.js';
 
 const PACK = 'pf2e.spells-srd';
 export const MAX_ITEMS = 5000;
@@ -45,7 +45,7 @@ const missingPrices = ({ maxCost, inputPrice, outputPrice }) => maxCost > 0 && !
 export function jobCostWarning() {
   const { rpm, maxTokens, maxCost, maxMinutes, inputPrice, outputPrice } = snapshot().limits;
   const limits = [rpm && `${rpm} requests/min`, maxTokens && `${maxTokens} tokens`, maxCost && `$${maxCost} USD`, maxMinutes && `${maxMinutes} min`].filter(Boolean);
-  return `${limits.length ? `Configured limits: ${limits.join(', ')}. Token, cost and time budgets are soft stop thresholds. All in-flight work can add charges past a limit.` : 'No job limits are configured.'} ${inputPrice && outputPrice ? 'Cost depends on reported usage.' : 'Cost is unknown without both token prices.'}`;
+  return `When enabled, one extra attempt per spell for a short rate limit or invalid reply may cost money. ${limits.length ? `Configured limits: ${limits.join(', ')}. Token, cost and time budgets are soft stop thresholds. All in-flight work can add charges past a limit.` : 'No job limits are configured.'} ${inputPrice && outputPrice ? 'Cost depends on reported usage.' : 'Cost is unknown without both token prices.'}`;
 }
 const priceMessage = 'Both input and output prices are required for a cost budget.';
 export function localReadiness(context) {
@@ -68,7 +68,7 @@ function snapshot(inventory = false) {
   const config = localConfig();
   const limits = Object.fromEntries(['rpm', 'maxTokens', 'maxCost', 'inputPrice', 'outputPrice', 'maxMinutes'].map(k => [k, number(setting(k))]));
   limits.concurrency = concurrency();
-  limits.retryOnce = setting('retryOnce') !== false;
+  limits.retryOnce = setting('retryOnce') === true;
   return { identity, generation, config, limits, revision: JSON.stringify([config.url, config.key, config.model, config.reasoningEffort, config.summaryPrompt, config.requestTimeout, limits]) };
 }
 function verify(context, inventory = false) {
@@ -86,13 +86,14 @@ async function readSource(item, id, context, expected) {
   verify(context);
   if (!item || (item.id ?? item._id) !== id || item.pack && item.pack !== PACK) return null;
   if (isRitual(item)) return { ritual: true };
+  const description = item.system?.description?.value;
   let content;
   try { content = await spellContent(item); }
   catch { /* Unsupported spell markup: do not submit it. */ }
   verify(context);
   if (isRitual(item)) return { ritual: true };
   if (!content || !hashPattern.test(content.hash) || expected && content.hash !== expected) return null;
-  return { item, content };
+  return { item, content, description };
 }
 async function source(id, context, expected) {
   verify(context);
@@ -230,6 +231,11 @@ const update = (key, id, change, all = false) => transaction('readwrite', (rows,
   return job;
 }, all ? undefined : id);
 function stop(job, state, reason = '') {
+  // A second attempt belongs only to this uninterrupted run. Preserve the
+  // first rejection so an explicit retry is still possible after a pause.
+  for (const item of job.items) {
+    if (item.state === 'pending' && item.retried) item.state = 'failed';
+  }
   if (job.started) job.elapsedMs += Math.max(0, Date.now() - job.started);
   job.started = 0;
   job.state = state;
@@ -240,7 +246,9 @@ function finish(job) {
   const uncertain = job.items.some(item => item.state === 'uncertain');
   const failed = job.items.some(item => item.state === 'failed');
   if (!active(job.state) && !(job.state === 'paused' && !uncertain && !failed)) return;
-  stop(job, uncertain ? 'uncertain' : failed ? 'failed' : 'completed', uncertain ? interrupted : failed ? 'Some spells failed. Retry explicitly.' : '');
+  const retained = job.items.some(item => item.state === 'skipped' && item.retained);
+  stop(job, uncertain ? 'uncertain' : failed ? 'failed' : 'completed', uncertain ? interrupted : failed ? 'Some spells failed. Retry explicitly.'
+    : retained ? 'Previous summaries kept where no usable summary remained.' : '');
 }
 function spellName(value, key) {
   let name = String(value ?? '');
@@ -266,7 +274,7 @@ function publicJob(job) {
     inFlight: inFlight.length, capacity: job.capacity,
     activeSpells: inFlight.slice(0, CONCURRENCY.range.max).map(item => spellName(item.name)),
     waiting: active(job.state) && !inFlight.length && nextAttempt(job, job.prices?.rpm, Date.now()) > Date.now() ? 'Waiting before the next provider attempt.' : '',
-    inputTokens: job.inputTokens, outputTokens: job.outputTokens, usageKnown: job.usageKnown,
+    attempts: job.attempts, inputTokens: job.inputTokens, outputTokens: job.outputTokens, usageKnown: job.usageKnown,
     costKnown: job.costKnown === true && job.usageKnown && job.hasUsage === true && Number.isFinite(job.cost), cost: job.cost,
     elapsedMs: number(job.elapsedMs) + (job.started ? Math.max(0, Date.now() - job.started) : 0), reason: job.reason,
     failures: job.items.filter(item => ['failed', 'uncertain'].includes(item.state)).map(({ name, state, reason, receipt }) => {
@@ -278,7 +286,7 @@ function publicJob(job) {
 function newJob(key, items, force, capacity) {
   return { id: crypto.randomUUID(), scope: key, created: Date.now(), force, capacity, state: 'pending', reason: '',
     items: items.map(item => ({ ...item, state: 'pending' })),
-    inputTokens: 0, outputTokens: 0, usageKnown: true, costKnown: true, cost: 0, elapsedMs: 0, started: 0, calls: [], streak: 0, nextAt: 0 };
+    attempts: 0, inputTokens: 0, outputTokens: 0, usageKnown: true, costKnown: true, cost: 0, elapsedMs: 0, started: 0, calls: [], streak: 0, nextAt: 0 };
 }
 function choose(items, limit) {
   if (!Number.isSafeInteger(limit) || limit < 0 || limit > MAX_ITEMS) throw new LibraryError('Invalid job limit.');
@@ -344,7 +352,7 @@ function account(job, usage, estimate, limits) {
 }
 function pause(job, reason) { if (active(job.state)) stop(job, 'paused', reason); }
 async function work(job, entry, context, updateRow, dispatching) {
-  let claimed = false;
+  let claimed = false, reservedAt;
   const change = fn => updateRow(row => {
     const item = row.items.find(item => item.id === entry.id);
     if (!claimed && (row.state !== 'running' || row.runId !== context.runId || item.state !== entry.state || !dispatching())) return false;
@@ -427,6 +435,7 @@ async function work(job, entry, context, updateRow, dispatching) {
     if (nextAttempt(row, limits.rpm, now) > now) return false;
     row.calls = row.calls.filter(time => time > now - 60000);
     row.calls.push(now);
+    reservedAt = now;
     item.state = 'calling';
     item.name = spellName(found.item.name, context.config.key);
     item.estimate = estimate;
@@ -434,19 +443,38 @@ async function work(job, entry, context, updateRow, dispatching) {
   });
   if (!claimed) return;
   // The durable calling marker precedes the only paid boundary. Never auto-replay it.
-  if (!valid(context)) {
-    await change((row, item) => { item.state = 'pending'; delete item.estimate; pause(row, changed); });
+  const releaseReservation = row => {
+    const index = row.calls.indexOf(reservedAt);
+    if (index >= 0) row.calls.splice(index, 1);
+  };
+  const latest = await transaction('readonly', rows => rows[0], job.id);
+  const blocked = latest?.state !== 'running' || latest.runId !== context.runId
+    || latest.nextAt > Date.now() || budget(latest, limits);
+  const current = () => dispatching() && valid(context) && found.item.type === 'spell'
+    && (found.item.id ?? found.item._id) === entry.id && (!found.item.pack || found.item.pack === PACK)
+    && found.item.system?.description?.value === found.description;
+  if (blocked || !current() || isRitual(found.item)) {
+    await change((row, item) => {
+      releaseReservation(row);
+      delete item.estimate;
+      if (isRitual(found.item)) return skipRitual(row, item);
+      item.state = active(row.state) || !item.retried ? 'pending' : 'failed';
+      if (!current()) pause(row, changed);
+      else if (budget(row, limits)) pause(row, budget(row, limits));
+    });
     return;
   }
   const controller = new AbortController();
   const watch = setInterval(() => { if (!valid(context)) controller.abort(); }, 100);
-  let summary, usage, failure;
+  let summary, usage, failure, sent = false;
   try {
     const diagnostics = failureDiagnosticsEnabled();
-    if (isRitual(found.item)) { await change(skipRitual); return; }
+    const receipt = entry.retried && sanitizeFailure(entry.receipt);
+    const correction = receipt && receipt.category !== 'rate' ? correctionFrom(receipt) : undefined;
     summary = validateSummary(await requestSummary(content, { ...context.config, debugLogging: false,
       get failureDiagnostics() { return diagnostics && valid(context) && failureDiagnosticsEnabled(); },
-      onUsage: value => { usage = value; } }, controller.signal), content.sections);
+      onAttempt: () => { sent = true; },
+      onUsage: value => { usage = value; } }, controller.signal, entry.retried ? 2 : 1, correction), content.sections);
     estimate.outputTokens = Math.ceil(JSON.stringify(summary).length / 4);
   } catch (error) { failure = error; }
   finally { clearInterval(watch); }
@@ -456,10 +484,20 @@ async function work(job, entry, context, updateRow, dispatching) {
     const category = failure?.category;
     const rate = failure instanceof ProviderError && failure.status === 429;
     const auth = failure instanceof ProviderError && category === 'auth';
-    if (!rate && !auth) account(row, usage, estimate, limits);
+    if (sent) {
+      row.attempts = (row.attempts ?? 0) + 1;
+      if (!rate && !auth) account(row, usage, estimate, limits);
+    } else releaseReservation(row);
     delete item.estimate;
     if (!failure) {
-      item.state = 'saving'; item.summary = summary; row.streak = 0; delete item.reason; delete item.receipt;
+      row.streak = 0; delete item.reason; delete item.receipt;
+      if (hit && !originalOnly(hit) && originalOnly(summary)) {
+        item.state = 'skipped';
+        item.retained = true;
+        finish(row);
+        return;
+      }
+      item.state = 'saving'; item.summary = summary;
       if (!authorized) pause(row, changed);
       else {
         saveClaimed = item.settling = true;
@@ -476,10 +514,12 @@ async function work(job, entry, context, updateRow, dispatching) {
     row.streak++;
     const delay = Math.min(30000, Math.max(500 * 2 ** Math.min(row.streak - 1, 6), number(failure.retryAfter)));
     row.nextAt = Math.max(row.nextAt, Date.now() + delay);
-    if (rate && limits.retryOnce && !item.retried && failure.retryAfter <= 30000) { item.retried = true; item.state = 'pending'; }
-    else {
+    item.receipt = failureReceipt(failure, 'structure', undefined, failureDiagnosticsEnabled());
+    if (row.state === 'running' && row.runId === context.runId && limits.retryOnce && !item.retried && retryPlan(failure, 30000)) {
+      item.retried = true;
+      item.state = 'pending';
+    } else {
       item.state = 'failed';
-      item.receipt = failureReceipt(failure, 'structure', undefined, failureDiagnosticsEnabled());
       if (auth) pause(row, failureReason(item.receipt));
     }
     if (rate && failure.retryAfter > 30000) pause(row, 'Provider requested a longer rate-limit delay. Resume explicitly after waiting.');
@@ -669,6 +709,7 @@ export async function action(id, verb, { current = () => true } = {}) {
     if (!context) return;
     if (libraryMaintenanceActive() || rows.some(row => row.scope === key && blocksStart(row))) throw waitForJob();
     if (active(job.state) || job.state === 'completed' || job.state === 'cancelled' && verb !== 'retry') throw new LibraryError('Job cannot be resumed or retried in its current state.');
+    for (const item of job.items) if (item.state === 'pending' && item.retried) item.state = 'failed';
     if (verb === 'retry') for (const item of job.items) {
       if (['failed', 'uncertain'].includes(item.state)) { item.state = 'pending'; delete item.reason; delete item.receipt; delete item.name; delete item.retried; }
     }

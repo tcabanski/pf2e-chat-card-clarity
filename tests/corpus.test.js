@@ -195,9 +195,10 @@ test('table fallback is source-only and cannot mask foreign or missing non-table
   const content = source(html);
   let model;
   t.mock.method(globalThis, 'fetch', async () => reply(model));
-  model = [rows[0], ['outcome', 'Flattened'], rows[2]];
+  model = rows;
   assert.equal((await requestSummary(content, config)).sections[1].role, 'original');
   for (model of [
+    [rows[0], ['outcome', 'Flattened'], rows[2]],
     [rows[0], ['outcome', '[ROLL_0_OFFER]'], rows[2]],
     [['mechanics', '[LINK_1_KEY]'], rows[1], rows[2]],
     [rows[0], rows[1], ['heightening', 'Missing']],
@@ -216,8 +217,10 @@ test('numeric operators and nesting are distinct, and padding cannot hide unsafe
   t.mock.method(globalThis, 'fetch', async () => reply([['mechanics', ...bullets]]));
   bullets = [' Range >=30, <=300 ', ' > Range <30 or >300 '];
   assert.deepEqual((await requestSummary(content, config)).sections[0].bullets, ['Range ≥30, ≤300', '> Range ＜30 or ＞300']);
+  bullets = ['**bold**'];
+  assert.deepEqual((await requestSummary(content, config)).sections, [{ id: 0, role: 'original', bullets: [] }]);
   for (bullets of [[' > 30 ft'], ['Parent', ' > > 30 '], ['Parent', ' > '], ['Parent', '>  two spaces'],
-    ...['<script>30', 'a < b', 'a >> 2', 'A\nB', '\x00A', 'a\u007f', '\u202e30', '[[/r 1d4]]', '@UUID[Item.A]', '**bold**'].map(b => [' ' + b + ' '])]) {
+    ...['<script>30', 'a < b', 'a >> 2', 'A\nB', '\x00A', 'a\u007f', '\u202e30', '[[/r 1d4]]', '@UUID[Item.A]', '\tword'].map(b => [' ' + b + ' '])]) {
     await assert.rejects(requestSummary(content, config));
   }
 });
@@ -229,7 +232,7 @@ test('authored table metadata preserves standalone heading joins and list groupi
     [0, undefined, 'Offers Take {{0}}'], [1, 1, 'Pay once.'], [2, 1, 'Gold'], [3, undefined, 'Leave.'],
   ]);
   assert.deepEqual(transport(content).sections.map(s => s.table), [true, undefined, true, undefined]);
-  t.mock.method(globalThis, 'fetch', async () => reply([['mechanics', 'Take key'], ['step', 'Pay once'], ['flavor'], ['mechanics', 'Leave']]));
+  t.mock.method(globalThis, 'fetch', async () => reply([['mechanics', 'Take [LINK_0_KEY]'], ['step', 'Pay once'], ['flavor'], ['mechanics', 'Leave']]));
   const result = await requestSummary(content, config);
   assert.deepEqual(result.sections.map(s => s.role), ['original', 'step', 'original', 'mechanics']);
 });

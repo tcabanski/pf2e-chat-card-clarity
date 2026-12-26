@@ -1,8 +1,8 @@
-import { clearSummary, clearSummaries, showSummary, validateSummary, DEFAULT_SUMMARY_PROMPT } from './summary.js';
+import { clearSummary, clearSummaries, showSummary, originalOnly, validateSummary, DEFAULT_SUMMARY_PROMPT } from './summary.js';
 import { createSharing } from './sharing.js';
 import { isEligibleSpell, spellContent } from './content.js';
 import { LibraryError, SpellCache, LIBRARY, summaryVersion } from './storage.js';
-import { requestSummary, validateProviderConfig, validateProviderUrl, validateProviderKey, ProviderError, safeReason, failureReceipt, failureReason, failureStructure, timeoutSeconds, REASONING_EFFORTS } from './provider.js';
+import { requestSummary, retryPlan, validateProviderConfig, validateProviderUrl, validateProviderKey, ProviderError, safeReason, failureReceipt, failureReason, failureStructure, timeoutSeconds, REASONING_EFFORTS } from './provider.js';
 
 export const ID = 'pf2e-chat-card-clarity';
 export const cache = new SpellCache(isDesignatedGM);
@@ -214,6 +214,31 @@ function backoff(ms, signal) {
   });
 }
 
+async function requestCard(content, config, signal, check, expected = null) {
+  const enabled = setting('retryOnce') === true;
+  await check();
+  try {
+    return await requestSummary(content, requestConfig(config), signal);
+  } catch (error) {
+    const plan = enabled && retryPlan(error, 2000);
+    if (!plan || signal.aborted || !isDesignatedGM() || setting('retryOnce') !== true) throw error;
+    await backoff(Math.max(250, plan.delay), signal);
+    await check('retry');
+    if (setting('retryOnce') !== true) throw error;
+    // Another writer may have filled the miss or replaced the confirmed entry.
+    try {
+      const saved = (await cache.getMany([content.hash])).get(content.hash) ?? null;
+      if (await summaryVersion(saved) !== expected) throw new ProviderError('changed');
+      await cache.prepare(() => !signal.aborted && isDesignatedGM());
+    } catch (failure) {
+      throw failure instanceof ProviderError ? failure : new ProviderError('cache');
+    }
+    await check('retry');
+    if (setting('retryOnce') !== true || localBatch || maintenance) throw error;
+    return requestSummary(content, requestConfig(config), signal, 2, plan.correction);
+  }
+}
+
 function obtain(content, config, { signal, liveCheck, storageCheck }) {
   const sessionSignal = session.signal;
   signal = signal ? AbortSignal.any([signal, sessionSignal]) : sessionSignal;
@@ -223,14 +248,15 @@ function obtain(content, config, { signal, liveCheck, storageCheck }) {
     active();
     requireGM();
     if (maintenance || manual) throw new ProviderError('cancelled');
-    const check = async () => {
-      if (!await liveCheck()) throw new ProviderError('cancelled');
+    const check = async phase => {
+      const card = await liveCheck(phase);
+      if (!card) throw new ProviderError('cancelled');
       active();
       requireGM();
       let current;
       try { current = localConfig(); } catch { throw new ProviderError('config'); }
-      if (!sameConfig(current, config) || !canGenerate()) throw new ProviderError(liveCheck ? 'cancelled' : 'changed');
-      return requestConfig(current);
+      if (!sameConfig(current, config) || !canGenerate()) throw new ProviderError('cancelled');
+      return card;
     };
     if (!storageCheck()) throw new ProviderError('cancelled');
     const hit = await libraryGet(content).catch(() => { throw new ProviderError('cache'); });
@@ -239,17 +265,7 @@ function obtain(content, config, { signal, liveCheck, storageCheck }) {
     await cache.prepare(() => !signal.aborted && storageCheck());
     let summary;
     try {
-      try {
-        summary = await requestSummary(content, await check(), signal);
-      } catch (error) {
-        // A transport timeout, 5xx or lost response can already have been billed.
-      if (!liveCheck || signal.aborted || !isDesignatedGM() || setting('retryOnce') !== true || !(error instanceof ProviderError)
-        || !['rate', 'placeholders'].includes(error.category) || error.retryAfter > 2000) throw error;
-        await backoff(Math.max(250, error.retryAfter), signal);
-        const current = await check();
-        if (setting('retryOnce') === false) throw error;
-        summary = await requestSummary(content, current, signal, 2, error.category === 'placeholders');
-      }
+      summary = await requestCard(content, config, signal, check);
     } catch (error) {
       if (!signal.aborted && isDesignatedGM() && providerFailed(error)) {
         failedHashes.add(content.hash);
@@ -259,6 +275,11 @@ function obtain(content, config, { signal, liveCheck, storageCheck }) {
     }
     const current = () => !signal.aborted && isDesignatedGM() && storageCheck() && sameConfig(localConfig(), config);
     if (!current()) throw new ProviderError('cancelled');
+    if (summary.sections?.some(row => row.role === 'original')) {
+      const card = await check();
+      try { showSummary(card, content, summary, true); }
+      catch { throw new ProviderError('render'); }
+    }
     try { await cache.put(content.hash, content.sections, summary, { current }); }
     catch (error) {
       if (current()) failedHashes.add(content.hash);
@@ -634,7 +655,7 @@ function reprocessButton(message, root, section) {
       updateAction(state);
       if (!await foundry.applications.api.DialogV2.confirm({
         window: { title: 'Reprocess spell?' },
-        content: '<p>Send this spell description to the configured AI provider again? The request and any configured retries may cost money. A successful result replaces the saved summary.</p>',
+        content: '<p>Send this spell description to the configured AI provider again? This request and one optional retry for a short rate limit or invalid reply may cost money. A successful result replaces the saved summary.</p>',
         modal: true, rejectClose: false,
         yes: { label: 'Reprocess spell', default: false }, no: { label: 'Cancel', default: true }
       })) return;
@@ -655,21 +676,28 @@ function reprocessButton(message, root, section) {
       previous = painted.get(section);
       showingOriginal = section.querySelector('.psh-summary-toggle')?.textContent === 'Show summary';
       stage = 'cache-failure';
-      const expected = await summaryVersion((await cache.getMany([content.hash])).get(content.hash) ?? null);
+      const saved = (await cache.getMany([content.hash])).get(content.hash) ?? null;
+      const expected = await summaryVersion(saved);
       if (!valid()) throw new ProviderError('cancelled');
       await cache.prepare(valid);
-      await check();
       stage = 'provider-failure';
-      const summary = await requestSummary(content, requestConfig(config), signal);
+      const summary = await requestCard(content, config, signal, check, expected);
+      await check();
+      if (saved && !originalOnly(saved) && originalOnly(summary)) {
+        outcome(diagnosticItem, config, 'refresh', 'model-original');
+        feedback('No usable summary. Previous rules retained.');
+        return;
+      }
       const current = () => authorized() && sameConfig(localConfig(), config);
       if (!current()) throw new ProviderError('cancelled');
+      // Prove the native controls can be restored before replacing a good entry.
+      stage = 'render-failure';
+      changed = true;
+      const status = paint(section, content, summary);
       stage = 'cache-failure';
       await cache.put(content.hash, content.sections, summary, { expected, current });
       failedHashes.delete(content.hash);
       await check();
-      stage = 'render-failure';
-      changed = true;
-      const status = paint(section, content, summary);
       void publish(id, content, summary, valid);
       outcome(diagnosticItem, config, 'refresh', status);
       feedback(status === 'displayed' ? 'Spell summary refreshed.' : status === 'partial-original' ? 'Spell refreshed; some original rules retained.' : 'Spell refreshed; original rules retained.');
@@ -759,7 +787,9 @@ export function onRenderMessage(message, root, cacheOnly = false) {
   let diagnosticConfig;
   const currentMessage = () => game.messages ? game.messages.get(id) : message;
   const source = sourceOf(message), { user, world } = identity();
+  const itemIdentity = message.item.uuid ?? message.item.id;
   const messageValid = () => !signal.aborted && visibleSpell(currentMessage()) && sourceOf(currentMessage()) === source
+    && (currentMessage().item.uuid ?? currentMessage().item.id) === itemIdentity
     && game.user?.id === user && game.world?.id === world;
   const valid = () => generation.get(section) === token && messageValid()
     && (!root.dataset.messageId || root.dataset.messageId === id) && currentMessage()?.id === id
@@ -813,13 +843,13 @@ export function onRenderMessage(message, root, cacheOnly = false) {
             diagnosticConfig = config;
             if (localBatch || batchRevision !== live.batchRevision || maintenance || manual) throw new ProviderError('cancelled');
             let admitted = false;
-            return obtain(content, config, { storageCheck: messageValid, liveCheck: async () => {
+            return obtain(content, config, { storageCheck: messageValid, liveCheck: async phase => {
               const eligibleCard = () => {
                 const current = currentMessage();
                 const root = rendered.get(message.id)?.root.deref(), card = root?.querySelector(CARD);
                 return messageValid() && autoEnabled() && live.expires >= Date.now() && current?.id === id
                   && tracked.get(root)?.id === id && (!root.dataset.messageId || root.dataset.messageId === id)
-                  && paintable(card) ? card : null;
+                  && (phase === 'retry' ? visiblyPaintable(card) : paintable(card)) ? card : null;
               };
               if (!await waitForConnection(eligibleCard)) return false;
               const current = currentMessage();
@@ -830,7 +860,7 @@ export function onRenderMessage(message, root, cacheOnly = false) {
                 live.expires = Math.max(live.expires, Date.now() + 2 * timeoutSeconds(config.requestTimeout) * 1000 + 3000);
                 rendered.get(message.id).expires = live.expires;
               }
-              return true;
+              return eligibleCard();
             } });
           });
         }

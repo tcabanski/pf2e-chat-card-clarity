@@ -163,9 +163,10 @@ test('test connection uses current values, never sends a saved key to a differen
   const debug = t.mock.method(console, 'debug', () => {});
   t.after(() => { delete globalThis.game; });
   const calls = [];
-  let status = 200;
+  let status = 200, invalid = false;
   t.mock.method(globalThis, 'fetch', async (endpoint, options) => {
     calls.push([endpoint, options.headers.Authorization, JSON.parse(options.body)]);
+    if (invalid) return Response.json({ choices: [{ message: { content: '{"sections":[]}' } }] });
     return status === 200 ? Response.json({ choices: [{ message: { content: JSON.stringify({ sections: [{ id: 0, role: 'mechanics', bullets: ['Movement: Once per turn.'] }] }) } }] }) : new Response('private detail', { status });
   });
   saveProviderKey(url, 'synthetic-key');
@@ -184,10 +185,15 @@ test('test connection uses current values, never sends a saved key to a differen
   assert.equal(calls[2][2].reasoning_effort, 'high');
   assert.deepEqual(JSON.parse(calls[0][2].messages[1].content), { sections: [{ id: 0, kind: 'common', title: '', text: 'The target can move only once per turn.' }], context: [] });
   assert.deepEqual([...rows], original);
+  settings.retryOnce = true;
+  invalid = true;
+  await assert.rejects(testProviderConnection(url, 'model', ''), error => error.subreason === 'sectionCount');
+  assert.equal(calls.length, 5, 'Test Connection never corrects a rejected reply');
+  invalid = false;
   status = 429;
   const timeout = t.mock.method(AbortSignal, 'timeout', () => new AbortController().signal);
   await assert.rejects(testProviderConnection(url, 'model', '', false, 999), /HTTP 429/);
-  assert.equal(calls.length, 5);
+  assert.equal(calls.length, 6);
   assert.equal(timeout.mock.calls[0].arguments[0], 180000);
   assert.equal(debug.mock.calls.length, 0, 'non-designated GM connection tests do not log');
   settings.processHere = true;
@@ -217,7 +223,7 @@ test('test connection uses current values, never sends a saved key to a differen
   await assert.rejects(testProviderConnection(url, 'model', 'synthetic-new'), /Only GMs/);
   assert.equal(reads.mock.calls.length, 0);
   await assert.rejects(maintain(() => assert.fail('not a GM')), /elected processing GM/);
-  assert.equal(calls.length, 6);
+  assert.equal(calls.length, 7);
   assert.equal(debug.mock.calls.length, 1, 'unauthorized actions do not log');
 });
 
